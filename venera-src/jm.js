@@ -7,7 +7,7 @@ class JM extends ComicSource {
     // unique id of the source
     key = "jm"
 
-    version = "1.4.3"
+    version = "1.4.4"
 
     minAppVersion = "1.5.0"
 
@@ -753,14 +753,14 @@ class JM extends ComicSource {
             let author = Array.isArray(data.author) ? data.author : (data.author ? [data.author] : [])
             let works = data.works ?? []
             let actors = data.actors ?? []
-            let chapters = {}
+            let chapters = new Map()
             let series = (data.series ?? []).slice().sort((a, b) => (Number(a.sort) || 0) - (Number(b.sort) || 0))
             for (let e of series) {
                 let t = (e.name ?? '').trim()
                 if (t.length === 0) t = `第${e['sort']}話`
-                chapters[String(e.id)] = t
+                chapters.set(String(e.id), t)
             }
-            if (Object.keys(chapters).length === 0) chapters[String(id)] = '第1話'
+            if (chapters.size === 0) chapters.set(String(id), '第1話')
             let tags = Array.isArray(data.tags) ? data.tags : []
             let related = (data['related_list'] ?? []).map((e) => new Comic({
                 id: String(e.id),
@@ -782,12 +782,14 @@ class JM extends ComicSource {
                 description: data.description ?? '',
                 likesCount: Number(data.likes) || 0,
                 chapters: chapters,
-                tags: {
-                    "Author": author,
-                    "Tag": tags,
-                    "Work": works,
-                    "Actor": actors,
-                },
+                tags: new Map([
+                    ["Author", author],
+                    ["Tag", tags],
+                    ["Work", works],
+                    ["Actor", actors],
+                ]),
+                maxPage: 1,
+                url: `${this.baseUrl}/album/${id}`,
                 recommend: related,
                 isFavorite: data.is_favorite ?? false,
                 isLiked: data.liked ?? false,
