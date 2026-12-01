@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.2.1"
+    version = "1.2.2"
 
     minAppVersion = "1.5.3"
 
@@ -206,7 +206,7 @@ class Ehentai extends ComicSource {
         "Mr Zipper",
         "en 8976533",
         "female:mesugaki",
-        "female:ntr",
+        "female:ntr loli",
         "other:3d",
         "ai generated"
     ];
