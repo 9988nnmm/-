@@ -7,7 +7,7 @@ class JM extends ComicSource {
     // unique id of the source
     key = "jm"
 
-    version = "1.4.6"
+    version = "1.4.7"
 
     minAppVersion = "1.5.0"
 
@@ -687,6 +687,7 @@ class JM extends ComicSource {
          * @returns {Promise<{folders: {[p: string]: string}, favorited: string[]}>} - `folders` is a map of folder id to folder name, `favorited` is a list of folder id which contains the comic
          */
         loadFolders: async (comicId) => {
+          try {
             let res = await this.get(`${this.baseUrl}/favorite`)
             let folders = {
                 "0": this.translate("All")
@@ -699,6 +700,9 @@ class JM extends ComicSource {
                 folders: folders,
                 favorited: []
             }
+          } catch (e) {
+            throw `[jm-fav] ${e && e.message ? e.message : e}`
+          }
         },
         /**
          * add a folder
@@ -746,9 +750,13 @@ class JM extends ComicSource {
          * @returns {Promise<ComicDetails>}
          */
         loadInfo: async (id) => {
+          let __step = 'start'
+          try {
             id = String(id)
             if (id.startsWith('jm')) id = id.substring(2)
-            let res = await this.get(`${this.baseUrl}/album?id=${id}`);
+            __step = 'fetch-album'
+            let res = await this.get(`${this.baseUrl}/album?id=${id}`)
+            __step = 'parse-album'
             let data = JSON.parse(res)
             let author = Array.isArray(data.author) ? data.author : (data.author ? [data.author] : [])
             let works = data.works ?? []
@@ -776,8 +784,10 @@ class JM extends ComicSource {
                 let d = new Date(ts * 1000)
                 updateDate = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
             }
-            return new ComicDetails({
+            __step = 'build-details'
+            let __cd = new ComicDetails({
                 id: id,
+                comicId: id,
                 title: data.name ?? '',
                 subTitle: (data.author && data.author.length) ? data.author[0] : '',
                 cover: this.getCoverUrl(id),
@@ -791,6 +801,11 @@ class JM extends ComicSource {
                 isFavorite: data.is_favorite ?? false,
                 url: `${this.baseUrl}/album/${id}`,
             })
+            __step = 'done'
+            return __cd
+          } catch (e) {
+            throw `[jm:${__step}] ${e && e.message ? e.message : e}`
+          }
         },
         /**
          * load images of a chapter
@@ -799,6 +814,8 @@ class JM extends ComicSource {
          * @returns {Promise<{images: string[]}>}
          */
         loadEp: async (comicId, epId) => {
+          let __s2 = 'start'
+          try {
             comicId = String(comicId).replace(/^jm/, '')
             if (!epId) {
                 let album = JSON.parse(await this.get(`${this.baseUrl}/album?id=${comicId}`))
@@ -807,10 +824,14 @@ class JM extends ComicSource {
             }
             let res = await this.get(`${this.baseUrl}/chapter?id=${epId}`);
             let data = JSON.parse(res)
+            __s2 = 'images'
             let images = data.images.map((e) => this.getImageUrl(epId, e))
             return {
                 images: images
             }
+          } catch (e) {
+            throw `[jm-ep:${__s2}] ${e && e.message ? e.message : e}`
+          }
         },
         /**
          * [Optional] provide configs for an image loading
