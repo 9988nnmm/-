@@ -7,7 +7,7 @@ class JM extends ComicSource {
     // unique id of the source
     key = "jm"
 
-    version = "1.4.1"
+    version = "1.4.2"
 
     minAppVersion = "1.5.0"
 
@@ -16,7 +16,7 @@ class JM extends ComicSource {
     static jmPkgName = "com.example.app"
 
     // update url
-    url = "https://raw.githubusercontent.com/9988nnmm/-/main/venera-src/jm.js"
+    url = "http://127.0.0.1:8765/jm.js"
 
     dailyCheckInInProgress = false
 
@@ -384,45 +384,21 @@ class JM extends ComicSource {
     // explore page list
     explore = [
         {
-            // title of the page.
-            // title is used to identify the page, it should be unique
-            title: "禁漫天堂",
-
-            /// multiPartPage or multiPageComicList or mixed
-            type: "multiPartPage",
-
-            /**
-             * load function
-             * @param page {number | null} - page number, null for `singlePageWithMultiPart` type
-             * @returns {{}}
-             * - for `multiPartPage` type, return [{title: string, comics: Comic[], viewMore: string?}]
-             * - for `multiPageComicList` type, for each page(1-based), return {comics: Comic[], maxPage: number}
-             * - for `mixed` type, use param `page` as index. for each index(0-based), return {data: [], maxPage: number?}, data is an array contains Comic[] or {title: string, comics: Comic[], viewMore: string?}
-             */
+            title: "冒烟测试",
+            type: "multiPageComicList",
             load: async (page) => {
-                let res = await this.get(`${this.baseUrl}/promote?page=0`)
-                let result = []
-
-                for(let e of JSON.parse(res)) {
-                    let title = e["title"]
-                    let type = e.type
-                    let id = e.id.toString()
-                    if (type === 'category_id') {
-                        id = e.slug
-                    }
-                    if (['library', 'novels'].includes(type)) {
-                        continue
-                    }
-                    let comics = e.content.map((e) => this.parseComic(e))
-                    result.push({
-                        title: e.title,
-                        comics: comics,
-                        viewMore: `category:${title}@${id}`
-                    })
-                }
-
-                return result
-            },
+                return { comics: [], maxPage: 1 }
+            }
+        },
+        {
+            title: "最近更新",
+            type: "multiPageComicList",
+            load: async (page) => {
+                let res = await this.get(`${this.baseUrl}/latest?page=${page}`)
+                let data = JSON.parse(res)
+                let comics = (Array.isArray(data) ? data : (data.content || [])).map((e) => this.parseComic(e))
+                return { comics: comics, maxPage: Math.max(page + 1, 999) }
+            }
         }
     ]
 
