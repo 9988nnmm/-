@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.5.2"
+    version = "1.5.3"
 
     minAppVersion = "1.5.3"
 
@@ -241,6 +241,8 @@ class Ehentai extends ComicSource {
     static get WATCH_TAG_QUERIES() {
         return Ehentai.WATCH_TAG.map((w) => Ehentai._split(w).q)
     }
+
+    _catCache = null
 
     _feedAuthor = null
 
@@ -660,14 +662,26 @@ class Ehentai extends ComicSource {
     /// category comic loading related
     categoryComics = {
         load: async (category, param, options, page) => {
+            // ExHentai 的搜索分页是 &next=<gid> 令牌链，不是 ?page=N，
+            // 所以这里自己沿 next 链往下走，并按查询缓存已取到的页。
             let q = (param === null || param === undefined || param === '') ? category : param
-            let url = `${this.baseUrl}/?f_search=${encodeURIComponent(q)}&page=${page - 1}`
-            let res = await this.getGalleries(url, false)
-            let comics = res.comics
+            this._catCache = this._catCache || {}
+            let c = this._catCache[q]
+            if (!c || page === 1) {
+                let res = await this.getGalleries(`${this.baseUrl}/?f_search=${encodeURIComponent(q)}`, false)
+                c = { pages: [{ comics: res.comics || [], next: res.next || null }] }
+                this._catCache[q] = c
+            }
+            while (c.pages.length < page && c.pages[c.pages.length - 1].next) {
+                let res = await this.getGalleries(c.pages[c.pages.length - 1].next, false)
+                c.pages.push({ comics: res.comics || [], next: res.next || null })
+            }
+            let cur = c.pages[page - 1] || { comics: [], next: null }
+            let comics = cur.comics
             if (this.loadSetting('domain') === 'exhentai.org') {
                 comics.forEach((e) => { e.id = e.id.replace('e-hentai', 'exhentai') })
             }
-            return { comics: comics, maxPage: 200 }
+            return { comics: comics, maxPage: c.pages.length + (cur.next ? 1 : 0) }
         },
         ranking: {
             // For a single option, use `-` to separate the value and text, left for value, right for text
