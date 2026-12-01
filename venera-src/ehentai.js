@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.5.3"
+    version = "1.5.4"
 
     minAppVersion = "1.5.3"
 
@@ -631,8 +631,9 @@ class Ehentai extends ComicSource {
         qs = qs ?? Ehentai.WATCH_QUERIES
         let out = []
         let seen = new Set()
-        for (let i = 0; i < qs.length; i += 8) {
-            let batch = qs.slice(i, i + 8)
+        for (let i = 0; i < qs.length; i += 4) {
+            let batch = qs.slice(i, i + 4)
+            if (i > 0) await new Promise((r) => setTimeout(r, 250))
             let rs = await Promise.all(batch.map(async (q) => {
                 try {
                     return await this.getGalleries(`${this.baseUrl}/?f_search=${encodeURIComponent(q)}`, false)
