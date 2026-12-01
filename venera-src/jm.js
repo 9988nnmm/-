@@ -7,7 +7,7 @@ class JM extends ComicSource {
     // unique id of the source
     key = "jm"
 
-    version = "1.4.7"
+    version = "1.4.8"
 
     minAppVersion = "1.5.0"
 
@@ -750,62 +750,20 @@ class JM extends ComicSource {
          * @returns {Promise<ComicDetails>}
          */
         loadInfo: async (id) => {
-          let __step = 'start'
-          try {
-            id = String(id)
-            if (id.startsWith('jm')) id = id.substring(2)
-            __step = 'fetch-album'
-            let res = await this.get(`${this.baseUrl}/album?id=${id}`)
-            __step = 'parse-album'
-            let data = JSON.parse(res)
-            let author = Array.isArray(data.author) ? data.author : (data.author ? [data.author] : [])
-            let works = data.works ?? []
-            let actors = data.actors ?? []
-            let chapters = new Map()
-            let series = (data.series ?? []).slice().sort((a, b) => (Number(a.sort) || 0) - (Number(b.sort) || 0))
-            for (let e of series) {
-                let t = (e.name ?? '').trim()
-                if (t.length === 0) t = `第${e['sort']}話`
-                chapters.set(String(e.id), t)
-            }
-            if (chapters.size === 0) chapters.set(String(id), '第1話')
-            let tags = Array.isArray(data.tags) ? data.tags : []
-            let related = (data['related_list'] ?? []).map((e) => new Comic({
-                id: String(e.id),
-                title: e.name ?? '',
-                subTitle: e.author ?? '',
-                cover: this.getCoverUrl(e.id),
-                tags: [],
-                description: e.description ?? ''
-            }))
-            let ts = Number(data.addtime)
-            let updateDate = ''
-            if (ts > 0) {
-                let d = new Date(ts * 1000)
-                updateDate = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
-            }
-            __step = 'build-details'
-            let __cd = new ComicDetails({
+            id = String(id).replace(/^jm/, '')
+            return new ComicDetails({
                 id: id,
-                comicId: id,
-                title: data.name ?? '',
-                subTitle: (data.author && data.author.length) ? data.author[0] : '',
+                title: "PROBE-" + id,
+                subTitle: "",
                 cover: this.getCoverUrl(id),
-                tags: new Map([
-                    ["Author", author],
-                    ["Tag", tags],
-                    ["Work", works],
-                    ["Actor", actors],
-                ]),
+                tags: new Map([["Probe", ["1"]]]),
                 maxPage: 1,
-                isFavorite: data.is_favorite ?? false,
+                isFavorite: false,
+                uploadTime: "2026-01-01",
                 url: `${this.baseUrl}/album/${id}`,
+                stars: 0,
+                comments: [],
             })
-            __step = 'done'
-            return __cd
-          } catch (e) {
-            throw `[jm:${__step}] ${e && e.message ? e.message : e}`
-          }
         },
         /**
          * load images of a chapter
