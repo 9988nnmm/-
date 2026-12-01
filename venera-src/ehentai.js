@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.2.2"
+    version = "1.3.1"
 
     minAppVersion = "1.5.3"
 
@@ -168,7 +168,7 @@ class Ehentai extends ComicSource {
     // 想加人就在这个数组里加一条，字符串就是 E-Hentai 的搜索词，
     // 作者名直接写名字即可（`female:ntr loli` 这种标签语法也支持）。
     // 每一条会在「关注作者」页里显示成一行横向滑动的作品。
-    static WATCH = [
+    static WATCH_EN = [
         "成田大进",
         "Honashi",
         "bianT",
@@ -191,6 +191,13 @@ class Ehentai extends ComicSource {
         "thx",
         "bbc",
         "rano",
+        "Unknown",
+        "QAQ",
+        "Mr Zipper",
+        "en 8976533"
+    ];
+
+    static WATCH_CJK = [
         "陰ちょれ",
         "菲爾蕾蒂三号机",
         "滑らか精肉店",
@@ -200,11 +207,10 @@ class Ehentai extends ComicSource {
         "桃之助",
         "備前式ロロップ",
         "へこまん",
-        "Unknown",
-        "l.loli",
-        "QAQ",
-        "Mr Zipper",
-        "en 8976533",
+        "l.loli"
+    ];
+
+    static WATCH_TAG = [
         "female:mesugaki",
         "female:ntr loli",
         "other:3d",
@@ -438,26 +444,6 @@ class Ehentai extends ComicSource {
     // explore page list
     explore = [
         {
-            title: "关注作者",
-            type: "multiPartPage",
-            load: async () => {
-                let out = []
-                let items = Ehentai.WATCH
-                for (let i = 0; i < items.length; i += 6) {
-                    let batch = items.slice(i, i + 6)
-                    let rs = await Promise.all(batch.map(async (q) => {
-                        try {
-                            let r = await this.getGalleries(`${this.baseUrl}/?f_search=${encodeURIComponent(q)}`, false)
-                            if (!r || !r.comics || r.comics.length === 0) return null
-                            return { title: q, comics: r.comics, viewMore: `search:${q}` }
-                        } catch (e) { return null }
-                    }))
-                    rs.forEach((x) => { if (x) out.push(x) })
-                }
-                return out
-            }
-        },
-        {
             title: "分类 · Doujinshi",
             type: "multiPageComicList",
             loadNext: (next) => this.getGalleries(next ?? `${this.baseUrl}/?f_cats=1021`, false)
@@ -561,13 +547,46 @@ class Ehentai extends ComicSource {
     category = {
         /// title of the category page, used to identify the page, it should be unique
         title: "ehentai",
-        parts: [],
+        parts: [
+            {
+                name: "关注 · 英文作者",
+                type: "fixed",
+                itemType: "category",
+                categories: Ehentai.WATCH_EN,
+                categoryParams: Ehentai.WATCH_EN,
+            },
+            {
+                name: "关注 · 中文 / 日文",
+                type: "fixed",
+                itemType: "category",
+                categories: Ehentai.WATCH_CJK,
+                categoryParams: Ehentai.WATCH_CJK,
+            },
+            {
+                name: "关注 · 标签",
+                type: "fixed",
+                itemType: "category",
+                categories: Ehentai.WATCH_TAG,
+                categoryParams: Ehentai.WATCH_TAG,
+            },
+        ],
         // enable ranking page
         enableRankingPage: true,
     }
 
     /// category comic loading related
     categoryComics = {
+        category: {
+            load: async (param, page) => {
+                let url = `${this.baseUrl}/?f_search=${encodeURIComponent(param)}&page=${page - 1}`
+                let res = await this.getGalleries(url, false)
+                let comics = res.comics
+                if (this.loadSetting('domain') === 'exhentai.org') {
+                    comics.forEach((e) => { e.id = e.id.replace('e-hentai', 'exhentai') })
+                }
+                return { comics: comics, maxPage: 200 }
+            }
+        },
         ranking: {
             // For a single option, use `-` to separate the value and text, left for value, right for text
             options: [
