@@ -7,7 +7,7 @@ class JM extends ComicSource {
     // unique id of the source
     key = "jm"
 
-    version = "1.4.4"
+    version = "1.4.5"
 
     minAppVersion = "1.5.0"
 
@@ -777,7 +777,10 @@ class JM extends ComicSource {
                 updateDate = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
             }
             return new ComicDetails({
+                id: id,
+                comicId: id,
                 title: data.name ?? '',
+                subTitle: (data.author && data.author.length) ? data.author[0] : '',
                 cover: this.getCoverUrl(id),
                 description: data.description ?? '',
                 likesCount: Number(data.likes) || 0,
