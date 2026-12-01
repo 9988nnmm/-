@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.5.7"
+    version = "1.5.8"
 
     minAppVersion = "1.5.3"
 
@@ -191,8 +191,8 @@ class Ehentai extends ComicSource {
         "9029 => $9029",
         "thx => $thx",
         "rano => artist:rano$",
-        "Unknown => $Unknown",
-        "QAQ => $QAQ 这也是QAQ QA2",
+        "Unknown => [Unknown]",
+        "QAQ => [QAQ 这也是QAQ QA2",
         "Mr.Zipper => uploader:Mr.Zipper",
         "en 8976533 => $en 8976533",
         "S.A.M => S*A*M language:chinese other:\"ai generated\" -samui -samus -saba"
@@ -207,7 +207,7 @@ class Ehentai extends ComicSource {
         "桃之助 => artist:momonosuke$",
         "備前式ロロップ => $備前式ロロップ",
         "へこまん => $へこまん",
-        "I.loli => $I.loli"
+        "I.loli => [I.loli]"
     ];
 
     static WATCH_TAG = [
