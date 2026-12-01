@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.5.5"
+    version = "1.5.6"
 
     minAppVersion = "1.5.3"
 
@@ -170,45 +170,45 @@ class Ehentai extends ComicSource {
     //   例：  "成田大进 => 成田大進"      "我关注的译者 => honya"
     // 三个数组只是分组，加哪一组都一样。
     static WATCH_EN = [
-        "成田大进",
-        "Honashi",
-        "bianT",
-        "Carnifex",
-        "Boryuka",
-        "Spoilage",
-        "Rin_String",
-        "Voids109",
-        "Ushiroman 2nd",
+        "成田大进 => $成田大进",
+        "Honashi => artist:Honashi$",
+        "bianT => $bianT",
+        "Carnifex => artist:Carnifex$",
+        "Boryuka => $Boryuka",
+        "Spoilage => $Spoilage",
+        "Rin_String => $Rin_String",
+        "Voids109 => $Voids109",
+        "Ushiroman 2nd => $Ushiroman 2nd",
         "renbocloud => artist:renbocloud$",
-        "MAGAKiii",
-        "unlokito745",
-        "himekey",
-        "komachan",
-        "mochishopCG",
-        "lambton",
-        "alun",
-        "ezntr",
-        "9029",
-        "thx",
-        "bbc",
+        "MAGAKiii => $MAGAKiii",
+        "unlokito745 => $unlokito745",
+        "himekey => $himekey",
+        "komachan => artist:komachan$",
+        "mochishopCG => $mochishopCG",
+        "lambton => artist:lambton$",
+        "alun => artist:alun$",
+        "ezntr => $ezntr",
+        "9029 => $9029",
+        "thx => $thx",
+        "bbc => $bbc",
         "rano => artist:rano$",
-        "Unknown => [Unknown]",
-        "QAQ => [QAQ 这也是QAQ QA2",
+        "Unknown => $Unknown",
+        "QAQ => $QAQ 这也是QAQ QA2",
         "Mr.Zipper => uploader:Mr.Zipper",
-        "en 8976533",
+        "en 8976533 => $en 8976533",
         "S.A.M => S*A*M language:chinese other:\"ai generated\" -samui -samus -saba"
     ];
 
     static WATCH_CJK = [
-        "陰ちょれ",
-        "菲尔蕾蒂三号机",
-        "滑らか精肉店",
-        "け研究所",
-        "龙裔小金鱼",
+        "陰ちょれ => $陰ちょれ",
+        "菲尔蕾蒂三号机 => $菲尔蕾蒂三号机",
+        "滑らか精肉店 => $滑らか精肉店",
+        "け研究所 => $け研究所",
+        "龙裔小金鱼 => $龙裔小金鱼",
         "桃之助 => artist:momonosuke$",
-        "備前式ロロップ",
-        "へこまん",
-        "I.loli => [I.loli]"
+        "備前式ロロップ => $備前式ロロップ",
+        "へこまん => $へこまん",
+        "I.loli => $I.loli"
     ];
 
     static WATCH_TAG = [
