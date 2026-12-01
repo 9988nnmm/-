@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.3.2"
+    version = "1.4.0"
 
     minAppVersion = "1.5.3"
 
@@ -164,10 +164,11 @@ class Ehentai extends ComicSource {
     }
 
 
-    // ── 关注的作者 / 关键词 ──
-    // 想加人就在这个数组里加一条，字符串就是 E-Hentai 的搜索词，
-    // 作者名直接写名字即可（`female:ntr loli` 这种标签语法也支持）。
-    // 每一条会在「关注作者」页里显示成一行横向滑动的作品。
+    // ══ 关注名单 ══
+    // 显示名 => 搜索词。没有 "=>" 就用同一条字符串当搜索词。
+    // 名字不对、想换写法时：左边写你想看到的名字，右边写真正要搜的词。
+    //   例：  "成田大进 => 成田大進"      "我关注的译者 => honya"
+    // 三个数组只是分组，加哪一组都一样。
     static WATCH_EN = [
         "成田大进",
         "Honashi",
@@ -216,6 +217,24 @@ class Ehentai extends ComicSource {
         "other:3d",
         "ai generated"
     ];
+
+
+    static _split(w) {
+        let p = String(w).split("=>")
+        let label = p[0].trim()
+        let q = (p[1] ?? p[0]).trim()
+        return { label: label, q: q }
+    }
+
+    static get WATCH_LABELS() {
+        return [...Ehentai.WATCH_EN, ...Ehentai.WATCH_CJK, ...Ehentai.WATCH_TAG].map((w) => Ehentai._split(w).label)
+    }
+
+    static get WATCH_QUERIES() {
+        return [...Ehentai.WATCH_EN, ...Ehentai.WATCH_CJK, ...Ehentai.WATCH_TAG].map((w) => Ehentai._split(w).q)
+    }
+
+    _watchFeed = null
 
     get baseUrl() {
         return 'https://' + this.loadSetting("domain");
@@ -444,6 +463,21 @@ class Ehentai extends ComicSource {
     // explore page list
     explore = [
         {
+            title: "关注更新",
+            type: "multiPageComicList",
+            load: async (page) => {
+                if (page === 1 || !this._watchFeed) {
+                    this._watchFeed = await this.buildWatchFeed()
+                }
+                let per = 40
+                let start = (page - 1) * per
+                return {
+                    comics: this._watchFeed.slice(start, start + per),
+                    maxPage: Math.max(1, Math.ceil(this._watchFeed.length / per))
+                }
+            }
+        },
+        {
             title: "分类 · Doujinshi",
             type: "multiPageComicList",
             loadNext: (next) => this.getGalleries(next ?? `${this.baseUrl}/?f_cats=1021`, false)
@@ -552,26 +586,52 @@ class Ehentai extends ComicSource {
                 name: "关注 · 英文作者",
                 type: "fixed",
                 itemType: "category",
-                categories: Ehentai.WATCH_EN,
-                categoryParams: Ehentai.WATCH_EN,
+                categories: Ehentai.WATCH_LABELS.slice(0, Ehentai.WATCH_EN.length),
+                categoryParams: Ehentai.WATCH_QUERIES.slice(0, Ehentai.WATCH_EN.length),
             },
             {
                 name: "关注 · 中文 / 日文",
                 type: "fixed",
                 itemType: "category",
-                categories: Ehentai.WATCH_CJK,
-                categoryParams: Ehentai.WATCH_CJK,
+                categories: Ehentai.WATCH_LABELS.slice(Ehentai.WATCH_EN.length, Ehentai.WATCH_EN.length + Ehentai.WATCH_CJK.length),
+                categoryParams: Ehentai.WATCH_QUERIES.slice(Ehentai.WATCH_EN.length, Ehentai.WATCH_EN.length + Ehentai.WATCH_CJK.length),
             },
             {
                 name: "关注 · 标签",
                 type: "fixed",
                 itemType: "category",
-                categories: Ehentai.WATCH_TAG,
-                categoryParams: Ehentai.WATCH_TAG,
+                categories: Ehentai.WATCH_LABELS.slice(Ehentai.WATCH_EN.length + Ehentai.WATCH_CJK.length),
+                categoryParams: Ehentai.WATCH_QUERIES.slice(Ehentai.WATCH_EN.length + Ehentai.WATCH_CJK.length),
             },
         ],
         // enable ranking page
         enableRankingPage: true,
+    }
+
+
+    /// 并发拉每个关注对象的最新一页，合并去重、按发布时间倒序
+    async buildWatchFeed() {
+        let qs = Ehentai.WATCH_QUERIES
+        let out = []
+        let seen = new Set()
+        for (let i = 0; i < qs.length; i += 8) {
+            let batch = qs.slice(i, i + 8)
+            let rs = await Promise.all(batch.map(async (q) => {
+                try {
+                    return await this.getGalleries(`${this.baseUrl}/?f_search=${encodeURIComponent(q)}`, false)
+                } catch (e) { return null }
+            }))
+            for (let r of rs) {
+                if (!r || !r.comics) continue
+                for (let c of r.comics) {
+                    if (seen.has(c.id)) continue
+                    seen.add(c.id)
+                    out.push(c)
+                }
+            }
+        }
+        out.sort((a, b) => String(b.description || "").localeCompare(String(a.description || "")))
+        return out
     }
 
     /// category comic loading related
