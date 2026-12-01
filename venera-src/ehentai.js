@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.4.0"
+    version = "1.5.0"
 
     minAppVersion = "1.5.3"
 
@@ -179,7 +179,7 @@ class Ehentai extends ComicSource {
         "Rin_String",
         "Voids109",
         "Ushiroman 2nd",
-        "Renocloud",
+        "renbocloud => artist:renbocloud$",
         "MAGAKiii",
         "unlokito745",
         "himekey",
@@ -187,35 +187,35 @@ class Ehentai extends ComicSource {
         "mochishopCG",
         "lambton",
         "alun",
-        "eznrr",
+        "ezntr",
         "9029",
         "thx",
         "bbc",
-        "rano",
-        "Unknown",
-        "QAQ",
-        "Mr Zipper",
-        "en 8976533"
+        "rano => artist:rano$",
+        "Unknown => [Unknown]",
+        "QAQ => [QAQ 这也是QAQ QA2",
+        "Mr.Zipper => uploader:Mr.Zipper",
+        "en 8976533",
+        "S.A.M => S*A*M"
     ];
 
     static WATCH_CJK = [
         "陰ちょれ",
-        "菲爾蕾蒂三号机",
+        "菲尔蕾蒂三号机",
         "滑らか精肉店",
         "け研究所",
         "龙裔小金鱼",
-        "梦双月",
-        "桃之助",
+        "桃之助 => artist:momonosuke$",
         "備前式ロロップ",
         "へこまん",
-        "l.loli"
+        "I.loli => [I.loli]"
     ];
 
     static WATCH_TAG = [
-        "female:mesugaki",
-        "female:ntr loli",
-        "other:3d",
-        "ai generated"
+        "mesugaki => female:mesugaki",
+        "NTR + loli => female:ntr loli",
+        "AI · NTR · lolicon => o:\"ai generated$\" f:netorare$ f:lolicon$",
+        "nose hook + 蔚蓝档案 => female:\"nose hook$\" p:\"blue archive$\""
     ];
 
 
@@ -234,7 +234,17 @@ class Ehentai extends ComicSource {
         return [...Ehentai.WATCH_EN, ...Ehentai.WATCH_CJK, ...Ehentai.WATCH_TAG].map((w) => Ehentai._split(w).q)
     }
 
-    _watchFeed = null
+    static get WATCH_AUTHOR_QUERIES() {
+        return [...Ehentai.WATCH_EN, ...Ehentai.WATCH_CJK].map((w) => Ehentai._split(w).q)
+    }
+
+    static get WATCH_TAG_QUERIES() {
+        return Ehentai.WATCH_TAG.map((w) => Ehentai._split(w).q)
+    }
+
+    _feedAuthor = null
+
+    _feedTag = null
 
     get baseUrl() {
         return 'https://' + this.loadSetting("domain");
@@ -463,18 +473,23 @@ class Ehentai extends ComicSource {
     // explore page list
     explore = [
         {
-            title: "关注更新",
+            title: "关注更新 · 作者",
             type: "multiPageComicList",
             load: async (page) => {
-                if (page === 1 || !this._watchFeed) {
-                    this._watchFeed = await this.buildWatchFeed()
+                if (page === 1 || !this._feedAuthor) {
+                    this._feedAuthor = await this.buildWatchFeed(Ehentai.WATCH_AUTHOR_QUERIES)
                 }
-                let per = 40
-                let start = (page - 1) * per
-                return {
-                    comics: this._watchFeed.slice(start, start + per),
-                    maxPage: Math.max(1, Math.ceil(this._watchFeed.length / per))
+                return this.sliceFeed(this._feedAuthor, page, 40)
+            }
+        },
+        {
+            title: "关注更新 · 标签",
+            type: "multiPageComicList",
+            load: async (page) => {
+                if (page === 1 || !this._feedTag) {
+                    this._feedTag = await this.buildWatchFeed(Ehentai.WATCH_TAG_QUERIES)
                 }
+                return this.sliceFeed(this._feedTag, page, 40)
             }
         },
         {
@@ -610,8 +625,8 @@ class Ehentai extends ComicSource {
 
 
     /// 并发拉每个关注对象的最新一页，合并去重、按发布时间倒序
-    async buildWatchFeed() {
-        let qs = Ehentai.WATCH_QUERIES
+    async buildWatchFeed(qs) {
+        qs = qs ?? Ehentai.WATCH_QUERIES
         let out = []
         let seen = new Set()
         for (let i = 0; i < qs.length; i += 8) {
@@ -632,6 +647,14 @@ class Ehentai extends ComicSource {
         }
         out.sort((a, b) => String(b.description || "").localeCompare(String(a.description || "")))
         return out
+    }
+
+    sliceFeed(list, page, per) {
+        let start = (page - 1) * per
+        return {
+            comics: list.slice(start, start + per),
+            maxPage: Math.max(1, Math.ceil(list.length / per))
+        }
     }
 
     /// category comic loading related
