@@ -7,7 +7,7 @@ class JM extends ComicSource {
     // unique id of the source
     key = "jm"
 
-    version = "1.4.5"
+    version = "1.4.6"
 
     minAppVersion = "1.5.0"
 
@@ -778,13 +778,9 @@ class JM extends ComicSource {
             }
             return new ComicDetails({
                 id: id,
-                comicId: id,
                 title: data.name ?? '',
                 subTitle: (data.author && data.author.length) ? data.author[0] : '',
                 cover: this.getCoverUrl(id),
-                description: data.description ?? '',
-                likesCount: Number(data.likes) || 0,
-                chapters: chapters,
                 tags: new Map([
                     ["Author", author],
                     ["Tag", tags],
@@ -792,11 +788,8 @@ class JM extends ComicSource {
                     ["Actor", actors],
                 ]),
                 maxPage: 1,
-                url: `${this.baseUrl}/album/${id}`,
-                recommend: related,
                 isFavorite: data.is_favorite ?? false,
-                isLiked: data.liked ?? false,
-                updateTime: updateDate,
+                url: `${this.baseUrl}/album/${id}`,
             })
         },
         /**
@@ -806,6 +799,12 @@ class JM extends ComicSource {
          * @returns {Promise<{images: string[]}>}
          */
         loadEp: async (comicId, epId) => {
+            comicId = String(comicId).replace(/^jm/, '')
+            if (!epId) {
+                let album = JSON.parse(await this.get(`${this.baseUrl}/album?id=${comicId}`))
+                let series = album.series ?? []
+                epId = series.length ? String(series[0].id) : comicId
+            }
             let res = await this.get(`${this.baseUrl}/chapter?id=${epId}`);
             let data = JSON.parse(res)
             let images = data.images.map((e) => this.getImageUrl(epId, e))
