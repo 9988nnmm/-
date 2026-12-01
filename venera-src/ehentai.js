@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.5.6"
+    version = "1.5.7"
 
     minAppVersion = "1.5.3"
 
@@ -190,7 +190,6 @@ class Ehentai extends ComicSource {
         "ezntr => $ezntr",
         "9029 => $9029",
         "thx => $thx",
-        "bbc => $bbc",
         "rano => artist:rano$",
         "Unknown => $Unknown",
         "QAQ => $QAQ 这也是QAQ QA2",
@@ -212,6 +211,9 @@ class Ehentai extends ComicSource {
     ];
 
     static WATCH_TAG = [
+        // EH 上没有 female:bbc / male:bbc / other:bbc 这些标签（实测全为 0 条），
+        // 所以 bbc 只能按标题词匹配，放在这一组只是归类。
+        "bbc => $bbc",
         "mesugaki => female:mesugaki",
         "NTR + loli => female:ntr loli",
         "AI · NTR · lolicon => o:\"ai generated$\" f:netorare$ f:lolicon$",
