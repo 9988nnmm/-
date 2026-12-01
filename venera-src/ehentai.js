@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.2.0"
+    version = "1.2.1"
 
     minAppVersion = "1.5.3"
 
@@ -162,6 +162,54 @@ class Ehentai extends ComicSource {
         // {string?} - register url
         registerWebsite: null
     }
+
+
+    // ── 关注的作者 / 关键词 ──
+    // 想加人就在这个数组里加一条，字符串就是 E-Hentai 的搜索词，
+    // 作者名直接写名字即可（`female:ntr loli` 这种标签语法也支持）。
+    // 每一条会在「关注作者」页里显示成一行横向滑动的作品。
+    static WATCH = [
+        "成田大进",
+        "Honashi",
+        "bianT",
+        "Carnifex",
+        "Boryuka",
+        "Spoilage",
+        "Rin_String",
+        "Voids109",
+        "Ushiroman 2nd",
+        "Renocloud",
+        "MAGAKiii",
+        "unlokito745",
+        "himekey",
+        "komachan",
+        "mochishopCG",
+        "lambton",
+        "alun",
+        "eznrr",
+        "9029",
+        "thx",
+        "bbc",
+        "rano",
+        "陰ちょれ",
+        "菲爾蕾蒂三号机",
+        "滑らか精肉店",
+        "け研究所",
+        "龙裔小金鱼",
+        "梦双月",
+        "桃之助",
+        "備前式ロロップ",
+        "へこまん",
+        "Unknown",
+        "l.loli",
+        "QAQ",
+        "Mr Zipper",
+        "en 8976533",
+        "female:mesugaki",
+        "female:ntr",
+        "other:3d",
+        "ai generated"
+    ];
 
     get baseUrl() {
         return 'https://' + this.loadSetting("domain");
@@ -389,6 +437,26 @@ class Ehentai extends ComicSource {
 
     // explore page list
     explore = [
+        {
+            title: "关注作者",
+            type: "multiPartPage",
+            load: async () => {
+                let out = []
+                let items = Ehentai.WATCH
+                for (let i = 0; i < items.length; i += 6) {
+                    let batch = items.slice(i, i + 6)
+                    let rs = await Promise.all(batch.map(async (q) => {
+                        try {
+                            let r = await this.getGalleries(`${this.baseUrl}/?f_search=${encodeURIComponent(q)}`, false)
+                            if (!r || !r.comics || r.comics.length === 0) return null
+                            return { title: q, comics: r.comics, viewMore: `search:${q}` }
+                        } catch (e) { return null }
+                    }))
+                    rs.forEach((x) => { if (x) out.push(x) })
+                }
+                return out
+            }
+        },
         {
             title: "分类 · Doujinshi",
             type: "multiPageComicList",
