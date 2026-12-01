@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.6.2"
+    version = "1.6.3"
 
     minAppVersion = "1.5.3"
 
@@ -217,7 +217,8 @@ class Ehentai extends ComicSource {
         "mesugaki => female:mesugaki",
         "NTR + loli => female:ntr loli",
         "AI · NTR · lolicon => o:\"ai generated$\" f:netorare$ f:lolicon$",
-        "nose hook + 蔚蓝档案 => female:\"nose hook$\" p:\"blue archive$\""
+        "nose hook + 蔚蓝档案 => female:\"nose hook$\" p:\"blue archive$\"",
+        "dark skin + AI + lolicon => male:\"dark skin$\" o:\"ai generated$\" f:lolicon$"
     ];
 
 
