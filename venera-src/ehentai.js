@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.5.0"
+    version = "1.5.1"
 
     minAppVersion = "1.5.3"
 
@@ -1663,7 +1663,7 @@ class Ehentai extends ComicSource {
                     value: 'exhentai.org',
                 },
             ],
-            default: 'e-hentai.org',
+            default: 'exhentai.org',
         },
         ehevent: {
             title: "ehevent",
