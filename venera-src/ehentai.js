@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.3.1"
+    version = "1.3.2"
 
     minAppVersion = "1.5.3"
 
@@ -576,16 +576,15 @@ class Ehentai extends ComicSource {
 
     /// category comic loading related
     categoryComics = {
-        category: {
-            load: async (param, page) => {
-                let url = `${this.baseUrl}/?f_search=${encodeURIComponent(param)}&page=${page - 1}`
-                let res = await this.getGalleries(url, false)
-                let comics = res.comics
-                if (this.loadSetting('domain') === 'exhentai.org') {
-                    comics.forEach((e) => { e.id = e.id.replace('e-hentai', 'exhentai') })
-                }
-                return { comics: comics, maxPage: 200 }
+        load: async (category, param, options, page) => {
+            let q = (param === null || param === undefined || param === '') ? category : param
+            let url = `${this.baseUrl}/?f_search=${encodeURIComponent(q)}&page=${page - 1}`
+            let res = await this.getGalleries(url, false)
+            let comics = res.comics
+            if (this.loadSetting('domain') === 'exhentai.org') {
+                comics.forEach((e) => { e.id = e.id.replace('e-hentai', 'exhentai') })
             }
+            return { comics: comics, maxPage: 200 }
         },
         ranking: {
             // For a single option, use `-` to separate the value and text, left for value, right for text
