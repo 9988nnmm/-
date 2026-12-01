@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.5.4"
+    version = "1.5.5"
 
     minAppVersion = "1.5.3"
 
@@ -674,7 +674,8 @@ class Ehentai extends ComicSource {
                 this._catCache[q] = c
             }
             while (c.pages.length < page && c.pages[c.pages.length - 1].next) {
-                let res = await this.getGalleries(c.pages[c.pages.length - 1].next, false)
+                let nu = String(c.pages[c.pages.length - 1].next).replace(/&amp;/g, "&")
+                let res = await this.getGalleries(nu, false)
                 c.pages.push({ comics: res.comics || [], next: res.next || null })
             }
             let cur = c.pages[page - 1] || { comics: [], next: null }
