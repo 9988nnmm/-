@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.5.8"
+    version = "1.5.9"
 
     minAppVersion = "1.5.3"
 
@@ -191,7 +191,7 @@ class Ehentai extends ComicSource {
         "9029 => $9029",
         "thx => $thx",
         "rano => artist:rano$",
-        "Unknown => [Unknown]",
+        "Unknown => [Unknown] other:\"ai generated\" language:chinese",
         "QAQ => [QAQ 这也是QAQ QA2",
         "Mr.Zipper => uploader:Mr.Zipper",
         "en 8976533 => $en 8976533",
