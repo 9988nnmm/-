@@ -1479,8 +1479,8 @@ private fun AddConfirmPane(
             }
             Spacer(Modifier.height(16.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ActionBtn(backdrop, "取消", false, Modifier.weight(1f)) { onCancel() }
-                ActionBtn(backdrop, "再投一次", true, Modifier.weight(1f)) { onConfirm() }
+                ActionBtn(backdrop, "取消", false, Modifier.weight(1f), onClick = { onCancel() })
+                ActionBtn(backdrop, "再投一次", true, Modifier.weight(1f), onClick = { onConfirm() })
             }
         }
     }
