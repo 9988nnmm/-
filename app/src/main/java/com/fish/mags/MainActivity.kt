@@ -243,6 +243,22 @@ private val PillMorph by lazy { Morph(PillNormal, PillWide) }
 // 边缘高光：玻璃在花壁纸上要靠这一圈亮边才「立」得起来（FlowMix 的卡片也是这个感觉）
 private val GlassHi: () -> Highlight = { Highlight(width = 1.dp, blurRadius = 2.dp, alpha = 0.85f) }
 
+// 服务端 SOURCES 里的内置源（mags 的 SOURCES 元组，顺序一致）。
+// 面板按这个清单找"这次 0 条 / 失败"的源 —— 只统计返回里出现过的 site 会漏掉整个挂掉的源。
+private val SRC_NAMES = listOf("dmhy", "bitsearch", "TPB", "csv", "sukebei", "nyaa")
+
+/** errors 里每条都是 "源名 原因"（例：dmhy 连接失败 / sukebei 限流(429)），取出属于各源的那些 */
+private fun srcFailNames(errors: List<String>): Set<String> =
+    errors.mapNotNull { e ->
+        val n = e.substringBefore(' ')
+        SRC_NAMES.firstOrNull { it.equals(n, ignoreCase = true) }?.lowercase()
+    }.toSet()
+
+private fun srcError(errors: List<String>, name: String): String? =
+    errors.firstOrNull { e ->
+        SRC_NAMES.firstOrNull { it.equals(e.substringBefore(' '), ignoreCase = true) }?.lowercase() == name.lowercase()
+    }?.substringAfter(' ', "")
+
 // 顶层常量：pointerInput 的 key 必须是稳定对象，否则每次重组都会重建手势
 private val SORT_OPTS_UI = listOf(
     "seed" to "种子", "size" to "大小", "date" to "时间", "name" to "名称"
@@ -567,6 +583,8 @@ fun MagsApp() {
     // confirmAdd：已投过的条目被再次点击时先挂在这里，弹二级菜单确认。
     var adding by remember { mutableStateOf(setOf<String>()) }
     var confirmAdd by remember { mutableStateOf<Item?>(null) }
+    // 源状态面板：哪个源这次没出结果 / 哪个源挂了，都从这里看
+    var showSources by remember { mutableStateOf(false) }
 
     // 投完把两条列表里同一个条目都刷一遍（搜索结果和收藏夹可能同时有这条）
     val applyAdded: (Item) -> Unit = { n ->
@@ -1252,18 +1270,49 @@ fun MagsApp() {
                 }
             }
 
-            // ---- 错误提示 ----
-            if (errors.isNotEmpty()) {
+            // ---- 源状态条 ----
+            // 以前只在有源抛异常时弹一行小字（还截断到 60 字），而"源返回 200 但解析出 0 条"
+            // 这种静默失效什么都不显示 —— 用户只看到结果变少，不知道是哪个源挂了。
+            // 现在：有结果就常驻一条，点开能逐源看到条数 / 失败原因。
+            if (screen == "list" && (items.isNotEmpty() || errors.isNotEmpty())) {
+                val cnt = items.groupingBy { it.site.lowercase() }.eachCount()
+                val zero = SRC_NAMES.filter { cnt[it.lowercase()] == null }
+                val failNames = srcFailNames(errors)
+                val srcIr = remember { MutableInteractionSource() }
                 Box(
-                    Modifier.padding(horizontal = 14.dp).fillMaxWidth()
+                    Modifier.padding(horizontal = 14.dp, vertical = 2.dp).fillMaxWidth()
+                        .drawBackdrop(
+                            backdrop = backdrop,
+                            shape = { RoundedCornerShape(14.dp) },
+                            effects = { glass(Glass(2.dp, 6.dp, 12.dp, chromatic = false)) }
+                        )
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0x33F472B6))
-                        .padding(10.dp)
+                        .clickable(interactionSource = srcIr, indication = null) { showSources = true }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
-                    BasicText("部分源失败：" + errors.joinToString("，").take(60),
-                        style = ts(11.5f, Color(0xFFFBCFE8)))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        BasicText(
+                            "源 ${SRC_NAMES.size - zero.size}/${SRC_NAMES.size}",
+                            style = ts(12f,
+                                if (zero.isEmpty() && failNames.isEmpty()) Color(0xFFBBF7D0)
+                                else Color(0xFFFDE68A),
+                                FontWeight.SemiBold)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        BasicText(
+                            when {
+                                failNames.isNotEmpty() -> "${failNames.size} 个源失败 · 点开看"
+                                zero.isNotEmpty() -> "${zero.size} 个源这次 0 条 · 点开看"
+                                else -> "全部源都有结果"
+                            },
+                            style = ts(11.5f, Color(0xCCE0E7FF)),
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.weight(1f))
+                        BasicText("›", style = ts(14f, Color(0x99E0E7FF), FontWeight.Bold))
+                    }
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
             }
 
             // ---- 列表区（搜索 / 收藏夹） ----
@@ -1417,6 +1466,17 @@ fun MagsApp() {
             )
         }
 
+        // ---- 源状态面板 ----
+        if (showSources) {
+            SourcePane(
+                backdrop = backdrop,
+                items = items,
+                errors = errors,
+                total = total,
+                onClose = { showSources = false }
+            )
+        }
+
         // ---- 外观设置（覆盖层） ----
         if (showSettings) {
             SettingsPane(
@@ -1456,6 +1516,106 @@ fun MagsApp() {
                 },
                 onClose = { showSettings = false }
             )
+        }
+    }
+}
+
+@Composable
+private fun SourcePane(
+    backdrop: LayerBackdrop,
+    items: List<Item>,
+    errors: List<String>,
+    total: Int,
+    onClose: () -> Unit
+) {
+    val scrimIr = remember { MutableInteractionSource() }
+    val cnt = items.groupingBy { it.site.lowercase() }.eachCount()
+    // errors 里不是"某个源"的那种（网络异常 / 全源失败的兜底提示）单独列在下面
+    val other = errors.filter { e ->
+        SRC_NAMES.none { it.equals(e.substringBefore(' '), ignoreCase = true) }
+    }
+    Box(
+        Modifier.fillMaxSize()
+            .drawBackdrop(
+                backdrop = backdrop,
+                shape = { RoundedCornerShape(0.dp) },
+                effects = { blur(10.dp.toPx()) }
+            )
+            .background(Color(0x990A0D16))
+            .clickable(interactionSource = scrimIr, indication = null) { onClose() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp)
+                .drawBackdrop(
+                    backdrop = backdrop,
+                    shape = { RoundedCornerShape(26.dp) },
+                    effects = { glass(Glass(4.dp, 9.dp, 18.dp)) },
+                    highlight = GlassHi
+                )
+                .clip(RoundedCornerShape(26.dp))
+                .clickable(interactionSource = scrimIr, indication = null) { }
+                .padding(18.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BasicText("源状态", style = ts(17f, Color.White, FontWeight.Bold))
+                Spacer(Modifier.weight(1f))
+                BasicText("本页 $total 条", style = ts(11.5f, Color(0x99E0E7FF)))
+            }
+            Spacer(Modifier.height(4.dp))
+            BasicText("0 条的源不用慌：那个站确实可能没这条资源。但同一条关键词连着几次都是 0 条，基本就是它挂了或改了页面结构。",
+                style = ts(11f, Color(0x99E0E7FF)))
+            Spacer(Modifier.height(12.dp))
+
+            SRC_NAMES.forEach { name ->
+                val n = cnt[name.lowercase()] ?: 0
+                val err = srcError(errors, name)
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicText(
+                        if (err != null) "✗" else if (n == 0) "⊘" else "✓",
+                        style = ts(12.5f,
+                            if (err != null) Color(0xFFFCA5A5)
+                            else if (n == 0) Color(0xFF9CA3AF)
+                            else Color(0xFF86EFAC),
+                            FontWeight.Bold)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    BasicText(name, style = ts(13f,
+                        if (n == 0 && err == null) Color(0x99E0E7FF) else Color(0xE6E0E7FF),
+                        FontWeight.Medium))
+                    Spacer(Modifier.weight(1f))
+                    BasicText(
+                        when {
+                            err != null -> err
+                            n == 0 -> "0 条"
+                            else -> "$n 条"
+                        },
+                        style = ts(11.5f,
+                            if (err != null) Color(0xFFFCA5A5)
+                            else if (n == 0) Color(0x809CA3AF)
+                            else Color(0xCCBFDBFE)),
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (other.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                other.forEach { e ->
+                    BasicText(e, style = ts(11f, Color(0xFFFBCFE8)))
+                    Spacer(Modifier.height(3.dp))
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ActionBtn(backdrop, "关闭", true, Modifier.weight(1f), onClick = { onClose() })
+            }
         }
     }
 }
