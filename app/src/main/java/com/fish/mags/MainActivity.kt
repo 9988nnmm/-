@@ -259,6 +259,20 @@ private fun srcError(errors: List<String>, name: String): String? =
         SRC_NAMES.firstOrNull { it.equals(e.substringBefore(' '), ignoreCase = true) }?.lowercase() == name.lowercase()
     }?.substringAfter(' ', "")
 
+/** 一个源在一次搜索里的结果：n = 该源返回条数（合并去重前），err 非空表示它这次失败了 */
+data class SrcStat(val name: String, val n: Int, val err: String)
+
+/**
+ * 统一出逐源清单。
+ * 服务端 v3（2026-12-08 之后）会直接给 sources 数组 —— 那是"该源真实返回条数"，
+ * 比客户端统计合并去重后的结果准。老服务端没有这个字段，就退回本地统计 + errors 匹配。
+ */
+private fun srcRows(stats: List<SrcStat>, items: List<Item>, errors: List<String>): List<SrcStat> {
+    if (stats.isNotEmpty()) return stats
+    val cnt = items.groupingBy { it.site.lowercase() }.eachCount()
+    return SRC_NAMES.map { SrcStat(it, cnt[it.lowercase()] ?: 0, srcError(errors, it) ?: "") }
+}
+
 // 顶层常量：pointerInput 的 key 必须是稳定对象，否则每次重组都会重建手势
 private val SORT_OPTS_UI = listOf(
     "seed" to "种子", "size" to "大小", "date" to "时间", "name" to "名称"
@@ -585,6 +599,8 @@ fun MagsApp() {
     var confirmAdd by remember { mutableStateOf<Item?>(null) }
     // 源状态面板：哪个源这次没出结果 / 哪个源挂了，都从这里看
     var showSources by remember { mutableStateOf(false) }
+    // 服务端给的逐源条数（/api/search 的 sources 字段；老服务端没有就是空表）
+    var srcStats by remember { mutableStateOf(listOf<SrcStat>()) }
 
     // 投完把两条列表里同一个条目都刷一遍（搜索结果和收藏夹可能同时有这条）
     val applyAdded: (Item) -> Unit = { n ->
@@ -667,6 +683,11 @@ fun MagsApp() {
                 } catch (_: Exception) { }
                 val ea = o.optJSONArray("errors")
                 errors = if (ea == null) emptyList() else (0 until ea.length()).map { ea.getString(it) }
+                val sa = o.optJSONArray("sources")
+                srcStats = if (sa == null) emptyList() else (0 until sa.length()).map {
+                    val so = sa.getJSONObject(it)
+                    SrcStat(so.optString("name"), so.optInt("n"), so.optString("err"))
+                }
                 listState.scrollToItem(0)      // 换页/刷新后回到顶部
             } catch (e: Exception) {
                 err = e.message ?: e.javaClass.simpleName
@@ -1275,9 +1296,10 @@ fun MagsApp() {
             // 这种静默失效什么都不显示 —— 用户只看到结果变少，不知道是哪个源挂了。
             // 现在：有结果就常驻一条，点开能逐源看到条数 / 失败原因。
             if (screen == "list" && (items.isNotEmpty() || errors.isNotEmpty())) {
-                val cnt = items.groupingBy { it.site.lowercase() }.eachCount()
-                val zero = SRC_NAMES.filter { cnt[it.lowercase()] == null }
-                val failNames = srcFailNames(errors)
+                val rows = srcRows(srcStats, items, errors)
+                val zero = rows.filter { it.err.isEmpty() && it.n == 0 }
+                val failRows = rows.filter { it.err.isNotEmpty() }
+                val used = rows.size - zero.size - failRows.size
                 val srcIr = remember { MutableInteractionSource() }
                 Box(
                     Modifier.padding(horizontal = 14.dp, vertical = 2.dp).fillMaxWidth()
@@ -1292,16 +1314,16 @@ fun MagsApp() {
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         BasicText(
-                            "源 ${SRC_NAMES.size - zero.size}/${SRC_NAMES.size}",
+                            "源 $used/${rows.size}",
                             style = ts(12f,
-                                if (zero.isEmpty() && failNames.isEmpty()) Color(0xFFBBF7D0)
+                                if (zero.isEmpty() && failRows.isEmpty()) Color(0xFFBBF7D0)
                                 else Color(0xFFFDE68A),
                                 FontWeight.SemiBold)
                         )
                         Spacer(Modifier.width(8.dp))
                         BasicText(
                             when {
-                                failNames.isNotEmpty() -> "${failNames.size} 个源失败 · 点开看"
+                                failRows.isNotEmpty() -> "${failRows.size} 个源失败 · 点开看"
                                 zero.isNotEmpty() -> "${zero.size} 个源这次 0 条 · 点开看"
                                 else -> "全部源都有结果"
                             },
@@ -1470,7 +1492,7 @@ fun MagsApp() {
         if (showSources) {
             SourcePane(
                 backdrop = backdrop,
-                items = items,
+                rows = srcRows(srcStats, items, errors),
                 errors = errors,
                 total = total,
                 onClose = { showSources = false }
@@ -1523,13 +1545,12 @@ fun MagsApp() {
 @Composable
 private fun SourcePane(
     backdrop: LayerBackdrop,
-    items: List<Item>,
+    rows: List<SrcStat>,
     errors: List<String>,
     total: Int,
     onClose: () -> Unit
 ) {
     val scrimIr = remember { MutableInteractionSource() }
-    val cnt = items.groupingBy { it.site.lowercase() }.eachCount()
     // errors 里不是"某个源"的那种（网络异常 / 全源失败的兜底提示）单独列在下面
     val other = errors.filter { e ->
         SRC_NAMES.none { it.equals(e.substringBefore(' '), ignoreCase = true) }
@@ -1569,9 +1590,10 @@ private fun SourcePane(
                 style = ts(11f, Color(0x99E0E7FF)))
             Spacer(Modifier.height(12.dp))
 
-            SRC_NAMES.forEach { name ->
-                val n = cnt[name.lowercase()] ?: 0
-                val err = srcError(errors, name)
+            rows.forEach { st ->
+                val name = st.name
+                val n = st.n
+                val err = st.err.ifEmpty { null }
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1612,6 +1634,9 @@ private fun SourcePane(
                 }
             }
 
+            Spacer(Modifier.height(10.dp))
+            BasicText("条数是各源合并去重前的数量，所以加起来会比「本页 $total 条」多。",
+                style = ts(10.5f, Color(0x80E0E7FF)))
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ActionBtn(backdrop, "关闭", true, Modifier.weight(1f), onClick = { onClose() })
