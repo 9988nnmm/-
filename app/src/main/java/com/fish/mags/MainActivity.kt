@@ -516,6 +516,38 @@ fun MagsApp() {
     var wallEpoch by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
 
+    // ---- 投递光鸭：防连点 + 重复投递要二次确认 ----
+    // adding：正在投的 hash 集合。同一条在途时后续点击直接忽略，
+    //         按钮也变成「投递中…」——否则连点几下就在光鸭里建几个下载任务。
+    // confirmAdd：已投过的条目被再次点击时先挂在这里，弹二级菜单确认。
+    var adding by remember { mutableStateOf(setOf<String>()) }
+    var confirmAdd by remember { mutableStateOf<Item?>(null) }
+
+    // 投完把两条列表里同一个条目都刷一遍（搜索结果和收藏夹可能同时有这条）
+    val applyAdded: (Item) -> Unit = { n ->
+        items = items.map { x -> if (x.hash == n.hash) n else x }
+        favs = favs.map { x -> if (x.hash == n.hash) n else x }
+    }
+    val sendAdd: (Item) -> Unit = { it ->
+        if (it.hash !in adding) {
+            adding = adding + it.hash
+            scope.launch {
+                var done: Item? = null
+                try {
+                    val o = api("/api/add?h=" + it.hash + ADD_PATH_Q)
+                    val ok = o.optBoolean("ok")
+                    val msg = o.optString("msg")
+                    done = it.copy(added = ok, note = if (ok) msg else "投递失败")
+                } catch (e: Exception) {
+                    done = it.copy(added = false, note = "投递失败：" + (e.message ?: "网络错误"))
+                } finally {
+                    adding = adding - it.hash
+                    done?.let(applyAdded)
+                }
+            }
+        }
+    }
+
     // 相册选图 → 压到 2160px 宽、存 filesDir，再拿它当壁纸和取色源
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) scope.launch {
@@ -1230,17 +1262,13 @@ fun MagsApp() {
                                         }
                                     },
                                     onAdd = {
-                                        scope.launch {
-                                            try {
-                                                val o = api("/api/add?h=" + it.hash + ADD_PATH_Q)
-                                                val ok = o.optBoolean("ok")
-                                                val msg = o.optString("msg")
-                                                favs = favs.toMutableList().also { l ->
-                                                    l[idx] = l[idx].copy(added = ok, note = if (ok) msg else "投递失败")
-                                                }
-                                            } catch (e: Exception) { }
+                                        when {
+                                            it.hash in adding -> Unit        // 已经在投了，无视连点
+                                            it.added -> confirmAdd = it      // 投过一次 → 先确认
+                                            else -> sendAdd(it)
                                         }
-                                    }
+                                    },
+                                    sending = it.hash in adding
                                 )
                             }
                         }
@@ -1289,18 +1317,13 @@ fun MagsApp() {
                                     }
                                 },
                                 onAdd = {
-                                    scope.launch {
-                                        try {
-                                            val o = api("/api/add?h=" + it.hash + ADD_PATH_Q)
-                                            val ok = o.optBoolean("ok")
-                                            val msg = o.optString("msg")
-                                            items = items.toMutableList().also { l ->
-                                                l[idx] = l[idx].copy(added = ok, note = if (ok) msg else "投递失败")
-                                            }
-                                        } catch (e: Exception) {
-                                        }
+                                    when {
+                                        it.hash in adding -> Unit            // 已经在投了，无视连点
+                                        it.added -> confirmAdd = it          // 投过一次 → 先确认
+                                        else -> sendAdd(it)
                                     }
-                                }
+                                },
+                                sending = it.hash in adding
                             )
                         }
                     }
@@ -1332,6 +1355,21 @@ fun MagsApp() {
                 Spacer(Modifier.weight(1f))
                 PagBtn("下一页 →", page < pages, accent) { runSearch(query, sort, page + 1) }
             }
+        }
+
+        // ---- 重复投递确认（二级菜单） ----
+        // 已经投过光鸭的条目再点「投光鸭」不再直接投，先问一句：
+        // 光鸭那边是「新建任务」，重复投会在云盘里多出一份同样的下载。
+        confirmAdd?.let { target ->
+            AddConfirmPane(
+                backdrop = backdrop,
+                item = target,
+                onCancel = { confirmAdd = null },
+                onConfirm = {
+                    confirmAdd = null
+                    sendAdd(target)
+                }
+            )
         }
 
         // ---- 外观设置（覆盖层） ----
@@ -1373,6 +1411,77 @@ fun MagsApp() {
                 },
                 onClose = { showSettings = false }
             )
+        }
+    }
+}
+
+@Composable
+private fun AddConfirmPane(
+    backdrop: LayerBackdrop,
+    item: Item,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val scrimIr = remember { MutableInteractionSource() }
+    Box(
+        Modifier
+            .fillMaxSize()
+            // 只压暗、不模糊整个列表，避免和后面的卡片文字糊在一起
+            .drawBackdrop(
+                backdrop = backdrop,
+                shape = { RoundedCornerShape(0.dp) },
+                effects = { blur(10.dp.toPx()) }
+            )
+            .background(Color(0x990A0D16))
+            .clickable(interactionSource = scrimIr, indication = null) { onCancel() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .drawBackdrop(
+                    backdrop = backdrop,
+                    shape = { RoundedCornerShape(26.dp) },
+                    effects = { glass(Glass(4.dp, 9.dp, 18.dp)) },
+                    highlight = GlassHi
+                )
+                .clip(RoundedCornerShape(26.dp))
+                // 吞掉卡片上的点击，只有点空白处才取消
+                .clickable(interactionSource = scrimIr, indication = null) { }
+                .padding(20.dp)
+        ) {
+            BasicText("这条已经投过了", style = ts(17f, Color.White, FontWeight.Bold))
+            Spacer(Modifier.height(4.dp))
+            BasicText("再投一次会在光鸭里新建一个下载任务，之前的不会被替换。",
+                style = ts(12f, Color(0x99E0E7FF)))
+            Spacer(Modifier.height(14.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0x1FFFFFFF))
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                BasicText(item.title, style = ts(13f, Color(0xE6E0E7FF), FontWeight.Medium), maxLines = 3)
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MiniTag(item.site, Color(0x33A5B4FC), Color(0xFFC7D2FE))
+                    if (item.size.isNotEmpty()) {
+                        Spacer(Modifier.width(8.dp))
+                        BasicText(item.size, style = ts(11.5f, Color(0xB3E0E7FF)))
+                    }
+                    if (item.note.isNotEmpty()) {
+                        Spacer(Modifier.width(8.dp))
+                        BasicText(item.note.take(28), style = ts(11f, Color(0x99A7F3D0)))
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ActionBtn(backdrop, "取消", false, Modifier.weight(1f)) { onCancel() }
+                ActionBtn(backdrop, "再投一次", true, Modifier.weight(1f)) { onConfirm() }
+            }
         }
     }
 }
@@ -1619,7 +1728,8 @@ private fun PagBtn(label: String, enabled: Boolean, tint: Color, onClick: () -> 
 @Composable
 private fun ResultCard(
     backdrop: LayerBackdrop, item: Item, idx: Int, blurK: Float,
-    onCopy: () -> Unit, onFav: () -> Unit, onSub: () -> Unit, onAdd: () -> Unit
+    onCopy: () -> Unit, onFav: () -> Unit, onSub: () -> Unit, onAdd: () -> Unit,
+    sending: Boolean = false
 ) {
     Column(
         Modifier
@@ -1664,7 +1774,15 @@ private fun ResultCard(
             ActionBtn(backdrop, "磁力链接", true, Modifier.weight(1f), onCopy)
             ActionBtn(backdrop, "查字幕", false, Modifier.weight(1f), onSub)
             ActionBtn(backdrop, if (item.fav) "已收藏" else "收藏", false, Modifier.weight(1f), onFav)
-            ActionBtn(backdrop, if (item.added) "已投光鸭" else "投光鸭", false, Modifier.weight(1f), onAdd)
+            ActionBtn(
+                backdrop,
+                when {
+                    sending -> "投递中…"
+                    item.added -> "已投光鸭"
+                    else -> "投光鸭"
+                },
+                false, Modifier.weight(1f), onAdd, enabled = !sending
+            )
         }
         if (item.note.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
@@ -1683,7 +1801,7 @@ private fun MiniTag(txt: String, bg: Color, fg: Color) {
 @Composable
 private fun ActionBtn(
     backdrop: LayerBackdrop, label: String, primary: Boolean,
-    modifier: Modifier = Modifier, onClick: () -> Unit
+    modifier: Modifier = Modifier, onClick: () -> Unit, enabled: Boolean = true
 ) {
     val ir = remember { MutableInteractionSource() }
     Box(
@@ -1705,7 +1823,7 @@ private fun ActionBtn(
                 }
             )
             .clip(RoundedCornerShape(13.dp))
-            .clickable(interactionSource = ir, indication = null) { onClick() }
+            .clickable(interactionSource = ir, indication = null, enabled = enabled) { onClick() }
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -1720,7 +1838,8 @@ private fun ActionBtn(
                 txt,
                 style = ts(
                     12.5f,
-                    if (primary) Color.White else Color(0xF2E4ECFF),
+                    (if (primary) Color.White else Color(0xF2E4ECFF))
+                        .let { if (enabled) it else it.copy(alpha = 0.45f) },
                     if (primary) FontWeight.Bold else FontWeight.Medium
                 ).copy(
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
