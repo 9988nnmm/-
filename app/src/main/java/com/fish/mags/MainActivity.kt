@@ -260,7 +260,11 @@ private fun srcError(errors: List<String>, name: String): String? =
     }?.substringAfter(' ', "")
 
 /** 一个源在一次搜索里的结果：n = 该源返回条数（合并去重前），err 非空表示它这次失败了 */
-data class SrcStat(val name: String, val n: Int, val err: String)
+data class SrcStat(
+    val name: String, val n: Int, val err: String,
+    /** 服务端是否在本次 deadline 内把它跑完；false = 慢源还在后台跑，n 暂时没有意义 */
+    val done: Boolean = true
+)
 
 /**
  * 统一出逐源清单。
@@ -686,7 +690,8 @@ fun MagsApp() {
                 val sa = o.optJSONArray("sources")
                 srcStats = if (sa == null) emptyList() else (0 until sa.length()).map {
                     val so = sa.getJSONObject(it)
-                    SrcStat(so.optString("name"), so.optInt("n"), so.optString("err"))
+                    SrcStat(so.optString("name"), so.optInt("n"), so.optString("err"),
+                        so.optBoolean("done", true))
                 }
                 listState.scrollToItem(0)      // 换页/刷新后回到顶部
             } catch (e: Exception) {
@@ -1297,9 +1302,10 @@ fun MagsApp() {
             // 现在：有结果就常驻一条，点开能逐源看到条数 / 失败原因。
             if (screen == "list" && (items.isNotEmpty() || errors.isNotEmpty())) {
                 val rows = srcRows(srcStats, items, errors)
-                val zero = rows.filter { it.err.isEmpty() && it.n == 0 }
+                val zero = rows.filter { it.done && it.err.isEmpty() && it.n == 0 }
                 val failRows = rows.filter { it.err.isNotEmpty() }
-                val used = rows.size - zero.size - failRows.size
+                val pending = rows.filter { !it.done }
+                val used = rows.size - zero.size - failRows.size - pending.size
                 val srcIr = remember { MutableInteractionSource() }
                 Box(
                     Modifier.padding(horizontal = 14.dp, vertical = 2.dp).fillMaxWidth()
@@ -1316,7 +1322,7 @@ fun MagsApp() {
                         BasicText(
                             "源 $used/${rows.size}",
                             style = ts(12f,
-                                if (zero.isEmpty() && failRows.isEmpty()) Color(0xFFBBF7D0)
+                                if (zero.isEmpty() && failRows.isEmpty() && pending.isEmpty()) Color(0xFFBBF7D0)
                                 else Color(0xFFFDE68A),
                                 FontWeight.SemiBold)
                         )
@@ -1325,6 +1331,7 @@ fun MagsApp() {
                             when {
                                 failRows.isNotEmpty() -> "${failRows.size} 个源失败 · 点开看"
                                 zero.isNotEmpty() -> "${zero.size} 个源这次 0 条 · 点开看"
+                                pending.isNotEmpty() -> "${pending.size} 个慢源还没跑完 · 点开看"
                                 else -> "全部源都有结果"
                             },
                             style = ts(11.5f, Color(0xCCE0E7FF)),
@@ -1495,6 +1502,7 @@ fun MagsApp() {
                 rows = srcRows(srcStats, items, errors),
                 errors = errors,
                 total = total,
+                query = query,
                 onClose = { showSources = false }
             )
         }
@@ -1548,9 +1556,14 @@ private fun SourcePane(
     rows: List<SrcStat>,
     errors: List<String>,
     total: Int,
+    query: String,
     onClose: () -> Unit
 ) {
     val scrimIr = remember { MutableInteractionSource() }
+    // 单源自检：点「测」只跑这一个源，能看出是站挂了还是解析器失配
+    var testing by remember { mutableStateOf("") }
+    var testMsg by remember { mutableStateOf(mapOf<String, String>()) }
+    val sc = rememberCoroutineScope()
     // errors 里不是"某个源"的那种（网络异常 / 全源失败的兜底提示）单独列在下面
     val other = errors.filter { e ->
         SRC_NAMES.none { it.equals(e.substringBefore(' '), ignoreCase = true) }
@@ -1586,7 +1599,7 @@ private fun SourcePane(
                 BasicText("本页 $total 条", style = ts(11.5f, Color(0x99E0E7FF)))
             }
             Spacer(Modifier.height(4.dp))
-            BasicText("0 条的源不用慌：那个站确实可能没这条资源。但同一条关键词连着几次都是 0 条，基本就是它挂了或改了页面结构。",
+            BasicText("0 条 = 那个站这次确实没有；⋯ = 慢源还没跑完；✗ = 连不上。拿不准就点「测」单独问它一次。",
                 style = ts(11f, Color(0x99E0E7FF)))
             Spacer(Modifier.height(12.dp))
 
@@ -1594,35 +1607,93 @@ private fun SourcePane(
                 val name = st.name
                 val n = st.n
                 val err = st.err.ifEmpty { null }
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BasicText(
-                        if (err != null) "✗" else if (n == 0) "⊘" else "✓",
-                        style = ts(12.5f,
-                            if (err != null) Color(0xFFFCA5A5)
-                            else if (n == 0) Color(0xFF9CA3AF)
-                            else Color(0xFF86EFAC),
-                            FontWeight.Bold)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    BasicText(name, style = ts(13f,
-                        if (n == 0 && err == null) Color(0x99E0E7FF) else Color(0xE6E0E7FF),
-                        FontWeight.Medium))
-                    Spacer(Modifier.weight(1f))
-                    BasicText(
-                        when {
-                            err != null -> err
-                            n == 0 -> "0 条"
-                            else -> "$n 条"
-                        },
-                        style = ts(11.5f,
-                            if (err != null) Color(0xFFFCA5A5)
-                            else if (n == 0) Color(0x809CA3AF)
-                            else Color(0xCCBFDBFE)),
-                        maxLines = 1
-                    )
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BasicText(
+                            when {
+                                err != null -> "✗"
+                                !st.done -> "⋯"
+                                n == 0 -> "⊘"
+                                else -> "✓"
+                            },
+                            style = ts(12.5f,
+                                when {
+                                    err != null -> Color(0xFFFCA5A5)
+                                    !st.done -> Color(0xFF93C5FD)
+                                    n == 0 -> Color(0xFF9CA3AF)
+                                    else -> Color(0xFF86EFAC)
+                                },
+                                FontWeight.Bold)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        BasicText(name, style = ts(13f,
+                            if (n == 0 && err == null) Color(0x99E0E7FF) else Color(0xE6E0E7FF),
+                            FontWeight.Medium))
+                        Spacer(Modifier.weight(1f))
+                        BasicText(
+                            when {
+                                err != null -> err
+                                !st.done -> "未跑完"
+                                n == 0 -> "0 条"
+                                else -> "$n 条"
+                            },
+                            style = ts(11.5f,
+                                when {
+                                    err != null -> Color(0xFFFCA5A5)
+                                    !st.done -> Color(0x9993C5FD)
+                                    n == 0 -> Color(0x809CA3AF)
+                                    else -> Color(0xCCBFDBFE)
+                                }),
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        val testIr = remember(name) { MutableInteractionSource() }
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0x1FFFFFFF))
+                                .clickable(interactionSource = testIr, indication = null,
+                                    enabled = testing.isEmpty()) {
+                                    testing = name
+                                    sc.launch {
+                                        val msg = try {
+                                            val qe = java.net.URLEncoder.encode(query, "UTF-8")
+                                            val ne = java.net.URLEncoder.encode(name, "UTF-8")
+                                            val o = api("/api/srctest?name=$ne&q=$qe")
+                                            if (o.optBoolean("ok"))
+                                                "${o.optInt("n")} 条 · ${o.optInt("ms")}ms"
+                                            else
+                                                "失败：" + o.optString("error").take(40) +
+                                                    " · ${o.optInt("ms")}ms"
+                                        } catch (e: Exception) {
+                                            "请求失败：" + (e.message ?: "").take(30)
+                                        }
+                                        testMsg = testMsg + (name to msg)
+                                        testing = ""
+                                    }
+                                }
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            BasicText(
+                                if (testing == name) "…" else "测",
+                                style = ts(10.5f, Color(0xFFBFDBFE), FontWeight.SemiBold)
+                            )
+                        }
+                    }
+                    val tm = testMsg[name]
+                    if (!tm.isNullOrEmpty()) {
+                        BasicText(
+                            "     " + tm,
+                            style = ts(10.5f,
+                                if (tm.startsWith("失败") || tm.startsWith("请求")) Color(0xFFFCA5A5)
+                                else Color(0xFF86EFAC)),
+                            maxLines = 2
+                        )
+                        Spacer(Modifier.height(3.dp))
+                    }
                 }
             }
 
