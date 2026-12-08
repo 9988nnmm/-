@@ -249,23 +249,65 @@ private val SORT_OPTS_UI = listOf(
 )
 
 // 本地排序：换排序键时直接重排当前这批结果，不用等服务端
+//
+// 以前的坑：正则写成 ([0-9.]+)\s*([KMGT]?)B，只认 "GB/MB"，不认 "GiB/MiB"。
+// sukebei 的条目全是 "6.2 GiB" 这种写法 → 全部解析成 0 → 全沉到列表最底下，
+// 于是「大小」排序看起来是乱的（1.9 GiB 排在 273 B 后面）。
+// 现在：i 结尾的单位一起认，并且优先用服务端给的 sizeBytes（服务端 _bytes 早就对）。
 private fun sizeBytes(s: String): Long {
-    val m = Regex("([0-9.]+)\\s*([KMGT]?)B", RegexOption.IGNORE_CASE).find(s) ?: return 0L
+    val t = s.trim()
+    if (t.isEmpty() || t == "?") return 0L
+    if (t.all { it.isDigit() }) return t.toLongOrNull() ?: 0L
+    val m = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*([KMGTPE]?)i?B", RegexOption.IGNORE_CASE).find(t)
+        ?: return 0L
     val v = m.groupValues[1].toDoubleOrNull() ?: return 0L
     val mul = when (m.groupValues[2].uppercase()) {
         "K" -> 1024L
         "M" -> 1024L * 1024
         "G" -> 1024L * 1024 * 1024
         "T" -> 1024L * 1024 * 1024 * 1024
+        "P" -> 1024L * 1024 * 1024 * 1024 * 1024
         else -> 1L
     }
     return (v * mul).toLong()
 }
 
+// 排序用的大小：服务端 sizeBytes 优先（单位统一在服务端算），没有才本地解析
+private fun effBytes(it: Item): Long = if (it.bytes > 0L) it.bytes else sizeBytes(it.size)
+
+private val MONTHS = listOf("jan", "feb", "mar", "apr", "may", "jun",
+                            "jul", "aug", "sep", "oct", "nov", "dec")
+
+/**
+ * 日期归一成 yyyymmdd 的整数，用来排序。
+ * 以前直接比字符串，于是 "07 Sep 2026" 和 "2026-11-16" 混在一起时顺序完全是乱的
+ * （"2026-…" 的字典序大于 "07 …"，英国站的条目永远被压到最底）。
+ */
+private fun dateKey(s: String): Long {
+    val t = s.trim()
+    if (t.isEmpty()) return 0L
+    Regex("^(\\d{4})-(\\d{1,2})-(\\d{1,2})").find(t)?.let { m ->
+        val y = m.groupValues[1].toLongOrNull() ?: return@let
+        val mo = m.groupValues[2].toLongOrNull() ?: return@let
+        val d = m.groupValues[3].toLongOrNull() ?: return@let
+        return y * 10000 + mo * 100 + d
+    }
+    Regex("^(\\d{1,2})\\s+([A-Za-z]{3,})\\s+(\\d{4})").find(t)?.let { m ->
+        val mo = MONTHS.indexOf(m.groupValues[2].take(3).lowercase()) + 1
+        if (mo > 0) {
+            val y = m.groupValues[3].toLongOrNull() ?: return@let
+            val d = m.groupValues[1].toLongOrNull() ?: return@let
+            return y * 10000 + mo * 100 + d
+        }
+    }
+    return 0L
+}
+
+// 每个键都补上 seed 作为次级排序：同大小/同日期时不再按「服务端给的顺序」乱跳
 private fun sortItems(list: List<Item>, key: String): List<Item> = when (key) {
-    "seed" -> list.sortedWith(compareByDescending<Item> { it.seed }.thenByDescending { it.date })
-    "size" -> list.sortedWith(compareByDescending<Item> { sizeBytes(it.size) })
-    "date" -> list.sortedWith(compareByDescending<Item> { it.date })
+    "seed" -> list.sortedWith(compareByDescending<Item> { it.seed }.thenByDescending { dateKey(it.date) })
+    "size" -> list.sortedWith(compareByDescending<Item> { effBytes(it) }.thenByDescending { it.seed })
+    "date" -> list.sortedWith(compareByDescending<Item> { dateKey(it.date) }.thenByDescending { it.seed })
     "name" -> list.sortedWith(compareBy<Item> { it.title })
     else -> list
 }
@@ -276,6 +318,8 @@ data class Item(
     val hash: String, val title: String, val size: String, val seed: Int,
     val leech: Int, val date: String, val site: String, val magnet: String,
     val sub: String, val fav: Boolean, val added: Boolean,
+    /** 服务端算好的字节数（0 = 服务端没给，排序时回退到本地解析 size 字符串） */
+    val bytes: Long = 0L,
     val note: String = "", val busy: Boolean = false
 )
 
@@ -326,6 +370,7 @@ suspend fun doSearch(
                 title = it.optString("title"),
                 size = it.optString("size"),
                 seed = it.optInt("seed"),
+                bytes = it.optLong("sizeBytes", 0L),
                 leech = it.optInt("leech"),
                 date = it.optString("date"),
                 site = it.optString("site"),
