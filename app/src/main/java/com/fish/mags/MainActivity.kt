@@ -605,12 +605,41 @@ fun MagsApp() {
     var showSources by remember { mutableStateOf(false) }
     // 服务端给的逐源条数（/api/search 的 sources 字段；老服务端没有就是空表）
     var srcStats by remember { mutableStateOf(listOf<SrcStat>()) }
+    // 正在做"投递后校验"的 hash（去光鸭里递归求和，可能要几秒）
+    var verifying by remember { mutableStateOf(setOf<String>()) }
 
     // 投完把两条列表里同一个条目都刷一遍（搜索结果和收藏夹可能同时有这条）
     val applyAdded: (Item) -> Unit = { n ->
         items = items.map { x -> if (x.hash == n.hash) n else x }
         favs = favs.map { x -> if (x.hash == n.hash) n else x }
     }
+    // 投递后校验：让服务端去光鸭里把这个种子目录递归求和，和种子总大小对比。
+    // 光鸭对多文件种子有时候只落第一个子目录（实测 89.5 GiB 只下了 6.97 GiB），
+    // 不校验的话界面上完全看不出来。
+    val verifyAdd: (Item) -> Unit = { it ->
+        if (it.hash !in verifying) {
+            verifying = verifying + it.hash
+            scope.launch {
+                var done: Item? = null
+                try {
+                    val o = api("/api/verify?h=" + it.hash)
+                    done = if (o.optBoolean("ok")) {
+                        val a = o.optLong("actual", 0L)
+                        val e = o.optLong("expect", 0L)
+                        val ratio = if (e > 0) a.toDouble() / e else 1.0
+                        val head = "光鸭 %.2f / %.2f GB（%.0f%%）".format(a / 1e9, e / 1e9, ratio * 100)
+                        it.copy(note = if (e > 0 && ratio < 0.9) head + " ⚠ 只下了一部分" else head + " ✓")
+                    } else "校验失败：" + o.optString("error")
+                } catch (e: Exception) {
+                    it.copy(note = "校验失败：" + (e.message ?: "网络错误"))
+                } finally {
+                    verifying = verifying - it.hash
+                    done?.let(applyAdded)
+                }
+            }
+        }
+    }
+
     val sendAdd: (Item) -> Unit = { it ->
         if (it.hash !in adding) {
             adding = adding + it.hash
@@ -1391,7 +1420,9 @@ fun MagsApp() {
                                             else -> sendAdd(it)
                                         }
                                     },
-                                    sending = it.hash in adding
+                                    sending = it.hash in adding,
+                                    onVerify = { verifyAdd(it) },
+                                    verifying = it.hash in verifying
                                 )
                             }
                         }
@@ -1446,7 +1477,9 @@ fun MagsApp() {
                                         else -> sendAdd(it)
                                     }
                                 },
-                                sending = it.hash in adding
+                                sending = it.hash in adding,
+                                onVerify = { verifyAdd(it) },
+                                verifying = it.hash in verifying
                             )
                         }
                     }
@@ -2030,7 +2063,7 @@ private fun PagBtn(label: String, enabled: Boolean, tint: Color, onClick: () -> 
 private fun ResultCard(
     backdrop: LayerBackdrop, item: Item, idx: Int, blurK: Float,
     onCopy: () -> Unit, onFav: () -> Unit, onSub: () -> Unit, onAdd: () -> Unit,
-    sending: Boolean = false
+    sending: Boolean = false, onVerify: () -> Unit = {}, verifying: Boolean = false
 ) {
     Column(
         Modifier
@@ -2085,9 +2118,39 @@ private fun ResultCard(
                 false, Modifier.weight(1f), onAdd, enabled = !sending
             )
         }
-        if (item.note.isNotEmpty()) {
+        if (item.note.isNotEmpty() || item.added) {
             Spacer(Modifier.height(8.dp))
-            BasicText(item.note, style = ts(11f, Color(0xCCBFDBFE)), maxLines = 3)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (item.note.isNotEmpty()) {
+                    BasicText(
+                        item.note,
+                        style = ts(11f,
+                            if (item.note.contains("⚠")) Color(0xFFFCA5A5) else Color(0xCCBFDBFE)),
+                        maxLines = 3,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                // 只有投过的条目才给「校验」：去光鸭里递归求和，和种子总大小比
+                if (item.added) {
+                    Spacer(Modifier.width(8.dp))
+                    val vIr = remember { MutableInteractionSource() }
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0x1FFFFFFF))
+                            .clickable(interactionSource = vIr, indication = null,
+                                enabled = !verifying) { onVerify() }
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        BasicText(
+                            if (verifying) "校验中…" else "校验",
+                            style = ts(10.5f, Color(0xFFBFDBFE), FontWeight.SemiBold)
+                        )
+                    }
+                }
+            }
         }
     }
 }
