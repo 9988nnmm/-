@@ -629,7 +629,7 @@ fun MagsApp() {
                         val ratio = if (e > 0) a.toDouble() / e else 1.0
                         val head = "光鸭 %.2f / %.2f GB（%.0f%%）".format(a / 1e9, e / 1e9, ratio * 100)
                         it.copy(note = if (e > 0 && ratio < 0.9) head + " ⚠ 只下了一部分" else head + " ✓")
-                    } else "校验失败：" + o.optString("error")
+                    } else it.copy(note = "校验失败：" + o.optString("error"))
                 } catch (e: Exception) {
                     it.copy(note = "校验失败：" + (e.message ?: "网络错误"))
                 } finally {
