@@ -649,7 +649,8 @@ fun MagsApp() {
                     val o = api("/api/add?h=" + it.hash + ADD_PATH_Q)
                     val ok = o.optBoolean("ok")
                     val msg = o.optString("msg")
-                    done = it.copy(added = ok, note = if (ok) msg else "投递失败")
+                    // 服务端现在会给完整原因（比如「光鸭拒收：文件违规」），别再覆盖成「投递失败」
+                    done = it.copy(added = ok, note = msg.ifEmpty { if (ok) "已投递" else "投递失败" })
                 } catch (e: Exception) {
                     done = it.copy(added = false, note = "投递失败：" + (e.message ?: "网络错误"))
                 } finally {
@@ -2125,7 +2126,9 @@ private fun ResultCard(
                     BasicText(
                         item.note,
                         style = ts(11f,
-                            if (item.note.contains("⚠")) Color(0xFFFCA5A5) else Color(0xCCBFDBFE)),
+                            if (item.note.contains("⚠") || item.note.contains("失败") ||
+                                item.note.contains("拒收")) Color(0xFFFCA5A5)
+                            else Color(0xCCBFDBFE)),
                         maxLines = 3,
                         modifier = Modifier.weight(1f)
                     )
