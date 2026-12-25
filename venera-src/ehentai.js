@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.6.3"
+    version = "1.6.4"
 
     minAppVersion = "1.5.3"
 
@@ -195,7 +195,10 @@ class Ehentai extends ComicSource {
         "QAQ => [QAQ 这也是QAQ QA2",
         "Mr.Zipper => uploader:Mr.Zipper other:\"ai generated\"",
         "en 8976533 => $en 8976533",
-        "S.A.M => S*A*M language:chinese other:\"ai generated\" -samui -samus -saba"
+        "S.A.M => S*A*M language:chinese other:\"ai generated\" -samui -samus -saba",
+        "MWD => $MWD",
+        "Koryax => $Koryax",
+        "Rabedo => $Rabedo"
     ];
 
     static WATCH_CJK = [
