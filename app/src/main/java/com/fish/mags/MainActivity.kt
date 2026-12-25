@@ -733,6 +733,49 @@ fun MagsApp() {
         }
     }
 
+    // 「测」成功时把这个源抓到的条目并进当前列表，并把它的源状态从「失败」改成成功。
+    // 之前 /api/srctest 只回条数，面板显示 100 条但列表还是 0 条，用户以为没搜到。
+    fun mergeSourceTest(name: String, o: JSONObject) {
+        val arr = o.optJSONArray("items") ?: return
+        val got = ArrayList<Item>(arr.length())
+        for (i in 0 until arr.length()) {
+            val j = arr.getJSONObject(i)
+            got.add(
+                Item(
+                    hash = j.optString("hash"),
+                    title = j.optString("title"),
+                    size = j.optString("size"),
+                    seed = j.optInt("seed"),
+                    bytes = j.optLong("sizeBytes", 0L),
+                    leech = j.optInt("leech"),
+                    date = j.optString("date"),
+                    site = j.optString("site"),
+                    magnet = j.optString("magnet"),
+                    sub = j.optString("sub"),
+                    fav = j.optBoolean("fav"),
+                    added = j.optBoolean("added")
+                )
+            )
+        }
+        val seen = items.mapTo(HashSet()) { it.hash }
+        val fresh = got.filter { it.hash.isNotEmpty() && seen.add(it.hash) }
+        if (fresh.isNotEmpty()) {
+            items = sortItems(items + fresh, sort)
+            // 这次搜索原本一条都没有（total=0，全源失败）时，把测出的这份当作全部结果；
+            // 原本有正常结果时保留服务端的分页总数，翻页仍然可用。
+            if (total == 0) {
+                total = items.size
+                pages = 1
+                page = 1
+            }
+        }
+        val hit = srcStats.any { it.name.equals(name, ignoreCase = true) }
+        srcStats = if (hit) srcStats.map { st ->
+            if (st.name.equals(name, ignoreCase = true)) st.copy(n = got.size, err = "", done = true) else st
+        } else srcStats + SrcStat(name, got.size, "", true)
+        errors = errors.filter { !it.substringBefore(' ').equals(name, ignoreCase = true) }
+    }
+
     fun loadFavs() {
         favBusy = true
         scope.launch {
@@ -1537,7 +1580,8 @@ fun MagsApp() {
                 errors = errors,
                 total = total,
                 query = query,
-                onClose = { showSources = false }
+                onClose = { showSources = false },
+                onTested = { nm, o -> mergeSourceTest(nm, o) }
             )
         }
 
@@ -1591,7 +1635,8 @@ private fun SourcePane(
     errors: List<String>,
     total: Int,
     query: String,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onTested: (String, JSONObject) -> Unit = { _, _ -> }
 ) {
     val scrimIr = remember { MutableInteractionSource() }
     // 单源自检：点「测」只跑这一个源，能看出是站挂了还是解析器失配
@@ -1697,9 +1742,11 @@ private fun SourcePane(
                                             val qe = java.net.URLEncoder.encode(query, "UTF-8")
                                             val ne = java.net.URLEncoder.encode(name, "UTF-8")
                                             val o = api("/api/srctest?name=$ne&q=$qe")
-                                            if (o.optBoolean("ok"))
+                                            if (o.optBoolean("ok")) {
+                                                // 测试成功 = 这个源对当前词其实有结果：并进列表、把源状态改对
+                                                onTested(name, o)
                                                 "${o.optInt("n")} 条 · ${o.optInt("ms")}ms"
-                                            else
+                                            } else
                                                 "失败：" + o.optString("error").take(40) +
                                                     " · ${o.optInt("ms")}ms"
                                         } catch (e: Exception) {
