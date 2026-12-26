@@ -354,7 +354,11 @@ data class Item(
     val sub: String, val fav: Boolean, val added: Boolean,
     /** 服务端算好的字节数（0 = 服务端没给，排序时回退到本地解析 size 字符串） */
     val bytes: Long = 0L,
-    val note: String = "", val busy: Boolean = false
+    val note: String = "", val busy: Boolean = false,
+    /** dmhy 原帖链接（有才显示「解压密码」入口） */
+    val page: String = "",
+    /** 从原帖正文里提取到的解压密码 */
+    val pwd: String = ""
 )
 
 suspend fun api(path: String): JSONObject = withContext(Dispatchers.IO) {
@@ -411,7 +415,8 @@ suspend fun doSearch(
                 magnet = it.optString("magnet"),
                 sub = it.optString("sub"),
                 fav = it.optBoolean("fav"),
-                added = it.optBoolean("added")
+                added = it.optBoolean("added"),
+                page = it.optString("page")
             )
         )
     }
@@ -607,6 +612,8 @@ fun MagsApp() {
     var srcStats by remember { mutableStateOf(listOf<SrcStat>()) }
     // 正在做"投递后校验"的 hash（去光鸭里递归求和，可能要几秒）
     var verifying by remember { mutableStateOf(setOf<String>()) }
+    // 正在向原帖要解压密码的 hash
+    var pwdBusy by remember { mutableStateOf(setOf<String>()) }
 
     // 投完把两条列表里同一个条目都刷一遍（搜索结果和收藏夹可能同时有这条）
     val applyAdded: (Item) -> Unit = { n ->
@@ -735,6 +742,32 @@ fun MagsApp() {
 
     // 「测」成功时把这个源抓到的条目并进当前列表，并把它的源状态从「失败」改成成功。
     // 之前 /api/srctest 只回条数，面板显示 100 条但列表还是 0 条，用户以为没搜到。
+    // 向服务端要解压密码：从原帖正文里提取「解压密码：xxx」。
+    // 成功后把密码挂在条目的 pwd 上（标题后显示、长按复制）。
+    val fetchPwd: (Item) -> Unit = { it2 ->
+        if (it2.hash !in pwdBusy && it2.page.isNotEmpty()) {
+            pwdBusy = pwdBusy + it2.hash
+            scope.launch {
+                try {
+                    val o = api("/api/pwd?h=" + it2.hash)
+                    if (o.optBoolean("ok")) {
+                        val pw = o.optString("pwd")
+                        items = items.map { x -> if (x.hash == it2.hash) x.copy(pwd = pw) else x }
+                        favs = favs.map { x -> if (x.hash == it2.hash) x.copy(pwd = pw) else x }
+                    } else {
+                        val em = o.optString("error").ifEmpty { "没找到" }
+                        items = items.map { x -> if (x.hash == it2.hash) x.copy(note = "解压密码：" + em) else x }
+                        favs = favs.map { x -> if (x.hash == it2.hash) x.copy(note = "解压密码：" + em) else x }
+                    }
+                } catch (e: Exception) {
+                    items = items.map { x -> if (x.hash == it2.hash) x.copy(note = "取解压密码失败") else x }
+                } finally {
+                    pwdBusy = pwdBusy - it2.hash
+                }
+            }
+        }
+    }
+
     fun mergeSourceTest(name: String, o: JSONObject) {
         val arr = o.optJSONArray("items") ?: return
         val got = ArrayList<Item>(arr.length())
@@ -753,7 +786,8 @@ fun MagsApp() {
                     magnet = j.optString("magnet"),
                     sub = j.optString("sub"),
                     fav = j.optBoolean("fav"),
-                    added = j.optBoolean("added")
+                    added = j.optBoolean("added"),
+                    page = j.optString("page")
                 )
             )
         }
@@ -787,7 +821,7 @@ fun MagsApp() {
                     val j = arr.getJSONObject(i)
                     l.add(Item(j.optString("hash"), j.optString("title"), j.optString("size"),
                         0, 0, "", j.optString("site"), j.optString("magnet"), "",
-                        true, j.optBoolean("added")))
+                        true, j.optBoolean("added"), page = j.optString("page")))
                 }
                 favs = l
             } catch (e: Exception) {
@@ -1466,7 +1500,9 @@ fun MagsApp() {
                                     },
                                     sending = it.hash in adding,
                                     onVerify = { verifyAdd(it) },
-                                    verifying = it.hash in verifying
+                                    verifying = it.hash in verifying,
+                                    onPwd = { fetchPwd(it) },
+                                    pwdLoading = it.hash in pwdBusy
                                 )
                             }
                         }
@@ -1523,7 +1559,9 @@ fun MagsApp() {
                                 },
                                 sending = it.hash in adding,
                                 onVerify = { verifyAdd(it) },
-                                verifying = it.hash in verifying
+                                verifying = it.hash in verifying,
+                                onPwd = { fetchPwd(it) },
+                                pwdLoading = it.hash in pwdBusy
                             )
                         }
                     }
@@ -2111,7 +2149,8 @@ private fun PagBtn(label: String, enabled: Boolean, tint: Color, onClick: () -> 
 private fun ResultCard(
     backdrop: LayerBackdrop, item: Item, idx: Int, blurK: Float,
     onCopy: () -> Unit, onFav: () -> Unit, onSub: () -> Unit, onAdd: () -> Unit,
-    sending: Boolean = false, onVerify: () -> Unit = {}, verifying: Boolean = false
+    sending: Boolean = false, onVerify: () -> Unit = {}, verifying: Boolean = false,
+    onPwd: () -> Unit = {}, pwdLoading: Boolean = false
 ) {
     Column(
         Modifier
@@ -2127,6 +2166,25 @@ private fun ResultCard(
             .padding(15.dp)
     ) {
         BasicText(item.title, style = ts(14.5f, weight = FontWeight.SemiBold), maxLines = 3)
+        if (item.pwd.isNotEmpty()) {
+            Spacer(Modifier.height(5.dp))
+            val cctx = LocalContext.current
+            val cclip = LocalClipboardManager.current
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0x2E34D399))
+                    .pointerInput(item.pwd) {
+                        detectTapGestures(onLongPress = {
+                            cclip.setText(AnnotatedString(item.pwd))
+                            Toast.makeText(cctx, "已复制解压密码", Toast.LENGTH_SHORT).show()
+                        })
+                    }
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                BasicText("解压密码：${item.pwd}（长按复制）", style = ts(11.5f, Color(0xFFA7F3D0), FontWeight.SemiBold))
+            }
+        }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             MiniTag(item.site, Color(0x33A5B4FC), Color(0xFFC7D2FE))
@@ -2143,6 +2201,18 @@ private fun ResultCard(
             if (item.sub == "zh" || item.sub == "sub") {
                 Spacer(Modifier.width(6.dp))
                 MiniTag(if (item.sub == "zh") "中字" else "字幕", Color(0x334ADE80), Color(0xFFBBF7D0))
+            }
+            if (item.page.isNotEmpty() && item.pwd.isEmpty()) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0x22FBBF24))
+                        .pointerInput(item.hash, pwdLoading) { detectTapGestures { if (!pwdLoading) onPwd() } }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    BasicText(if (pwdLoading) "取密码…" else "解压密码", style = ts(10.5f, Color(0xFFFDE68A), FontWeight.SemiBold))
+                }
             }
             Spacer(Modifier.weight(1f))
             if (item.added) MiniTag("已投", Color(0x334ADE80), Color(0xFFBBF7D0))
