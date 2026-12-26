@@ -37,6 +37,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.core.tween
@@ -541,9 +542,32 @@ private fun Modifier.pressBounce(ir: MutableInteractionSource, scale: Float = 0.
         animationSpec = spring(dampingRatio = 0.38f, stiffness = 1400f),
         label = "pressBounce"
     )
+    // 轻点的按下时间很短（几十毫秒），"按住才缩"的动画还没画出来就松开了，看着像没反应。
+    // 松手时补一个很短的回弹脉冲：每次点按都会看到"缩一下再弹回"。
+    var kick by remember { mutableIntStateOf(0) }
+    var downAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(ir) {
+        ir.interactions.collect { inter ->
+            when (inter) {
+                is PressInteraction.Press -> downAt = System.currentTimeMillis()
+                is PressInteraction.Release -> {
+                    if (downAt > 0 && System.currentTimeMillis() - downAt < 250) kick++
+                    downAt = 0L
+                }
+                is PressInteraction.Cancel -> downAt = 0L
+            }
+        }
+    }
+    val echo = remember { Animatable(1f) }
+    LaunchedEffect(kick) {
+        if (kick > 0) {
+            echo.animateTo(scale * 0.95f, tween(50))
+            echo.animateTo(1f, spring(dampingRatio = 0.35f, stiffness = 1000f))
+        }
+    }
     return this.graphicsLayer {
-        scaleX = sc
-        scaleY = sc
+        scaleX = sc * echo.value
+        scaleY = sc * echo.value
     }
 }
 
