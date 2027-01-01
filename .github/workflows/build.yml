@@ -40,6 +40,9 @@ jobs:
         with:
           gradle-version: '8.13'
 
+      - name: Client behavioral contracts
+        run: gradle -p client-tests contractTest --no-daemon --stacktrace
+
       - name: Build debug APK（self + friend 两个版本）
         run: gradle :app:assembleSelfDebug :app:assembleFriendDebug --no-daemon --stacktrace
 

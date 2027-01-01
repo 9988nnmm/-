@@ -90,6 +90,7 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -283,69 +284,7 @@ private val SORT_OPTS_UI = listOf(
     "seed" to "种子", "size" to "大小", "date" to "时间", "name" to "名称"
 )
 
-// 本地排序：换排序键时直接重排当前这批结果，不用等服务端
-//
-// 以前的坑：正则写成 ([0-9.]+)\s*([KMGT]?)B，只认 "GB/MB"，不认 "GiB/MiB"。
-// sukebei 的条目全是 "6.2 GiB" 这种写法 → 全部解析成 0 → 全沉到列表最底下，
-// 于是「大小」排序看起来是乱的（1.9 GiB 排在 273 B 后面）。
-// 现在：i 结尾的单位一起认，并且优先用服务端给的 sizeBytes（服务端 _bytes 早就对）。
-private fun sizeBytes(s: String): Long {
-    val t = s.trim()
-    if (t.isEmpty() || t == "?") return 0L
-    if (t.all { it.isDigit() }) return t.toLongOrNull() ?: 0L
-    val m = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*([KMGTPE]?)i?B", RegexOption.IGNORE_CASE).find(t)
-        ?: return 0L
-    val v = m.groupValues[1].toDoubleOrNull() ?: return 0L
-    val mul = when (m.groupValues[2].uppercase()) {
-        "K" -> 1024L
-        "M" -> 1024L * 1024
-        "G" -> 1024L * 1024 * 1024
-        "T" -> 1024L * 1024 * 1024 * 1024
-        "P" -> 1024L * 1024 * 1024 * 1024 * 1024
-        else -> 1L
-    }
-    return (v * mul).toLong()
-}
-
-// 排序用的大小：服务端 sizeBytes 优先（单位统一在服务端算），没有才本地解析
-private fun effBytes(it: Item): Long = if (it.bytes > 0L) it.bytes else sizeBytes(it.size)
-
-private val MONTHS = listOf("jan", "feb", "mar", "apr", "may", "jun",
-                            "jul", "aug", "sep", "oct", "nov", "dec")
-
-/**
- * 日期归一成 yyyymmdd 的整数，用来排序。
- * 以前直接比字符串，于是 "07 Sep 2026" 和 "2026-11-16" 混在一起时顺序完全是乱的
- * （"2026-…" 的字典序大于 "07 …"，英国站的条目永远被压到最底）。
- */
-private fun dateKey(s: String): Long {
-    val t = s.trim()
-    if (t.isEmpty()) return 0L
-    Regex("^(\\d{4})-(\\d{1,2})-(\\d{1,2})").find(t)?.let { m ->
-        val y = m.groupValues[1].toLongOrNull() ?: return@let
-        val mo = m.groupValues[2].toLongOrNull() ?: return@let
-        val d = m.groupValues[3].toLongOrNull() ?: return@let
-        return y * 10000 + mo * 100 + d
-    }
-    Regex("^(\\d{1,2})\\s+([A-Za-z]{3,})\\s+(\\d{4})").find(t)?.let { m ->
-        val mo = MONTHS.indexOf(m.groupValues[2].take(3).lowercase()) + 1
-        if (mo > 0) {
-            val y = m.groupValues[3].toLongOrNull() ?: return@let
-            val d = m.groupValues[1].toLongOrNull() ?: return@let
-            return y * 10000 + mo * 100 + d
-        }
-    }
-    return 0L
-}
-
-// 每个键都补上 seed 作为次级排序：同大小/同日期时不再按「服务端给的顺序」乱跳
-private fun sortItems(list: List<Item>, key: String): List<Item> = when (key) {
-    "seed" -> list.sortedWith(compareByDescending<Item> { it.seed }.thenByDescending { dateKey(it.date) })
-    "size" -> list.sortedWith(compareByDescending<Item> { effBytes(it) }.thenByDescending { it.seed })
-    "date" -> list.sortedWith(compareByDescending<Item> { dateKey(it.date) }.thenByDescending { it.seed })
-    "name" -> list.sortedWith(compareBy<Item> { it.title })
-    else -> list
-}
+// Search ordering belongs to the versioned server snapshot, never a local page sort.
 
 // ---------------- 数据层 ----------------
 
@@ -362,6 +301,27 @@ data class Item(
     val pwd: String = ""
 )
 
+// JSONObject.optLong/optDouble collapse missing/null values to numeric defaults.
+// Keep unknown distinct from an actual zero throughout verification and batch display.
+private fun JSONObject.nullableLong(key: String): Long? =
+    nullableLongValue(opt(key))
+
+private fun JSONObject.nullableDouble(key: String): Double? =
+    nullableDoubleValue(opt(key))
+
+private fun JSONObject.nullableString(key: String): String? =
+    (opt(key) as? String)?.takeIf { it.isNotBlank() }
+
+private fun batchCounts(o: JSONObject, requested: Int): BatchCounts {
+    val keys = listOf("accepted", "failed", "unknown", "skipped", "limited")
+    val counts = keys.map { o.nullableLong(it)?.takeIf { n -> n in 0L..Int.MAX_VALUE.toLong() }?.toInt() }
+    val rows = o.optJSONArray("rows")
+    val statuses = if (rows == null) emptyList() else (0 until rows.length()).map {
+        rows.optJSONObject(it)?.nullableString("state") ?: "UNKNOWN"
+    }
+    return resolveBatchCounts(counts, statuses, requested)
+}
+
 suspend fun api(path: String): JSONObject = withContext(Dispatchers.IO) {
     // 顺序：上次成功的那个优先，其余按原顺序补
     val order = buildList {
@@ -369,13 +329,15 @@ suspend fun api(path: String): JSONObject = withContext(Dispatchers.IO) {
         ENDPOINTS.forEach { e -> if (e.url != activeBase) add(e) }
     }
     var last: Exception? = null
-    for (ep in order) {
+    val canReplay = mayRetryAcrossEndpoints(path)
+    for (ep in if (canReplay) order else order.take(1)) {
         try {
             val conn = (URL(ep.url + path).openConnection() as HttpURLConnection).apply {
                 connectTimeout = ep.connectMs
                 readTimeout = 100000
                 // 关掉自动重定向之外的隐式行为，失败要快
                 useCaches = false
+                instanceFollowRedirects = false
                 if (DEV_UID.isNotEmpty()) setRequestProperty("X-Mags-Uid", DEV_UID)
             }
             try {
@@ -386,6 +348,8 @@ suspend fun api(path: String): JSONObject = withContext(Dispatchers.IO) {
                 conn.disconnect()
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            if (!canReplay) throw WriteOutcomeUnknownException(e)
             last = e
             if (activeBase == ep.url) activeBase = null      // 这个挂了，下次重新选
         }
@@ -394,10 +358,11 @@ suspend fun api(path: String): JSONObject = withContext(Dispatchers.IO) {
 }
 
 suspend fun doSearch(
-    q: String, sort: String, page: Int, force: Boolean = false
+    q: String, sort: String, page: Int, force: Boolean = false, version: String? = null
 ): Pair<List<Item>, JSONObject> {
     val enc = URLEncoder.encode(q, "UTF-8")
-    val extra = if (force) "&retry=1" else ""
+    val extra = (if (force) "&retry=1" else "") +
+        (version?.let { "&version=" + URLEncoder.encode(it, "UTF-8") } ?: "")
     val o = api("/api/search?q=$enc&sort=$sort&page=$page$extra")
     val arr = o.optJSONArray("items") ?: return emptyList<Item>() to o
     val list = ArrayList<Item>(arr.length())
@@ -614,6 +579,30 @@ fun MagsApp() {
     var accent by remember { mutableStateOf(Color(0xFFF2F4F7)) }   // 跟随壁纸的强调色
     SideEffect { ACCENT = accent }
     var hist by remember { mutableStateOf(listOf<String>()) }
+    val searchRequests = remember { SearchRequests() }
+    var searchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var batchBusy by remember { mutableStateOf(false) }
+    var uncertainAdds by remember { mutableStateOf(setOf<String>()) }
+    var showSources by remember { mutableStateOf(false) }
+
+    // Leaving this page or the activity invalidates even non-cooperative late IO callbacks.
+    DisposableEffect(Unit) {
+        val lifecycle = (ctx as? ComponentActivity)?.lifecycle
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                searchRequests.invalidate()
+                searchJob?.cancel()
+                loading = false
+                showSources = false
+            }
+        }
+        lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycle?.removeObserver(observer)
+            searchRequests.invalidate()
+            searchJob?.cancel()
+        }
+    }
 
     // 外观设置（客户端本地持久化）
     var look by remember { mutableStateOf(loadLook(ctx)) }
@@ -631,7 +620,6 @@ fun MagsApp() {
     var adding by remember { mutableStateOf(setOf<String>()) }
     var confirmAdd by remember { mutableStateOf<Item?>(null) }
     // 源状态面板：哪个源这次没出结果 / 哪个源挂了，都从这里看
-    var showSources by remember { mutableStateOf(false) }
     // 服务端给的逐源条数（/api/search 的 sources 字段；老服务端没有就是空表）
     var srcStats by remember { mutableStateOf(listOf<SrcStat>()) }
     // 正在做"投递后校验"的 hash（去光鸭里递归求和，可能要几秒）
@@ -655,14 +643,25 @@ fun MagsApp() {
                 try {
                     val o = api("/api/verify?h=" + it.hash)
                     done = if (o.optBoolean("ok")) {
-                        val a = o.optLong("actual", 0L)
-                        val e = o.optLong("expect", 0L)
-                        val ratio = if (e > 0) a.toDouble() / e else 1.0
-                        val head = "光鸭 %.2f / %.2f GB（%.0f%%）".format(a / 1e9, e / 1e9, ratio * 100)
-                        it.copy(note = if (e > 0 && ratio < 0.9) head + " ⚠ 只下了一部分" else head + " ✓")
+                        val a = o.nullableLong("actual")
+                        val e = o.nullableLong("expect")
+                        val display = verificationDisplay(VerificationEvidence(
+                            ok = true, actual = a, expected = e, percent = o.nullableDouble("percent"),
+                            status = o.optString("status"),
+                            scanComplete = o.optJSONObject("traversal")?.let { scan ->
+                                traversalIsComplete(scan.nullableString("state"),
+                                    scan.opt("complete") as? Boolean, scan.opt("lower_bound") as? Boolean)
+                            } ?: false,
+                            taskSucceeded = taskIsComplete(o.nullableString("taskState")),
+                            actualFiles = o.nullableLong("files"), expectedFiles = o.nullableLong("expectedFiles")
+                        ))
+                        val head = "光鸭 " + (a?.let { "%.2f".format(it / 1e9) } ?: "未知") +
+                            " / " + (e?.takeIf { it > 0 }?.let { "%.2f".format(it / 1e9) } ?: "未知") + " GB"
+                        it.copy(note = head + (display.percent?.let { "（$it%）" } ?: "") + " · " + display.status)
                     } else it.copy(note = "校验失败：" + o.optString("error"))
                 } catch (e: Exception) {
-                    it.copy(note = "校验失败：" + (e.message ?: "网络错误"))
+                    if (e is CancellationException) throw e
+                    done = it.copy(note = "校验结果未知，请稍后重试")
                 } finally {
                     verifying = verifying - it.hash
                     done?.let(applyAdded)
@@ -680,10 +679,13 @@ fun MagsApp() {
                     val o = api("/api/add?h=" + it.hash + ADD_PATH_Q)
                     val ok = o.optBoolean("ok")
                     val msg = o.optString("msg")
+                    uncertainAdds = uncertainAdds - it.hash
                     // 服务端现在会给完整原因（比如「光鸭拒收：文件违规」），别再覆盖成「投递失败」
                     done = it.copy(added = ok, note = msg.ifEmpty { if (ok) "已投递" else "投递失败" })
                 } catch (e: Exception) {
-                    done = it.copy(added = false, note = "投递失败：" + (e.message ?: "网络错误"))
+                    if (e is CancellationException) throw e
+                    uncertainAdds = uncertainAdds + it.hash
+                    done = it.copy(note = "受理结果未知，请先查看云盘任务，勿直接重投")
                 } finally {
                     adding = adding - it.hash
                     done?.let(applyAdded)
@@ -728,44 +730,67 @@ fun MagsApp() {
 
     var clearArm by remember { mutableStateOf(false) }   // 清空的二次确认状态
 
-    fun runSearch(q: String, s: String, p: Int, force: Boolean = false) {
-        if (q.isBlank()) return
+    fun runSearch(q: String, s: String, p: Int, force: Boolean = false, continuation: Boolean = false) {
+        if (q.isBlank()) {
+            searchRequests.invalidate(); searchJob?.cancel(); loading = false
+            query = q; err = null; items = emptyList(); total = 0; pages = 1; page = 1
+            errors = emptyList(); srcStats = emptyList(); showSources = false
+            return
+        }
+        val requestedPage = if (continuation) p else 1
+        val ticket = searchRequests.begin(q, s, requestedPage, restart = !continuation) ?: return
+        searchJob?.cancel()
+        screen = "list"; query = q; sort = s; showSources = false
+        if (!continuation) {
+            items = emptyList(); total = 0; pages = 1; page = 1
+            errors = emptyList(); srcStats = emptyList()
+        }
         loading = true; err = null
-        scope.launch {
+        searchJob = scope.launch {
             try {
-                val (list, o) = doSearch(q, s, p, force)
-                if (s != sort) return@launch        // 排序已变，丢弃过期响应
-                items = list
-                total = o.optInt("total")
-                pages = o.optInt("pages", 1)
-                page = o.optInt("page", 1)
-                try {
-                    val h = api("/api/hist")
-                    val ha = h.optJSONArray("items")
-                    if (ha != null) hist = (0 until ha.length())
-                        .map { ha.getString(it) }
-                        .filter { it.isNotBlank() && it != "*" }
-                } catch (_: Exception) { }
+                val (list, o) = doSearch(q, s, requestedPage, force, ticket.version)
+                if (!searchRequests.isCurrent(ticket)) return@launch
                 val ea = o.optJSONArray("errors")
-                errors = if (ea == null) emptyList() else (0 until ea.length()).map { ea.getString(it) }
+                val nextErrors = if (ea == null) emptyList() else (0 until ea.length()).map { ea.getString(it) }
                 val sa = o.optJSONArray("sources")
-                srcStats = if (sa == null) emptyList() else (0 until sa.length()).map {
+                val nextSources = if (sa == null) emptyList() else (0 until sa.length()).map {
                     val so = sa.getJSONObject(it)
                     SrcStat(so.optString("name"), so.optInt("n"), so.optString("err"),
                         so.optBoolean("done", true))
                 }
-                listState.scrollToItem(0)      // 换页/刷新后回到顶部
-            } catch (e: Exception) {
-                err = e.message ?: e.javaClass.simpleName
-                items = emptyList()
-            } finally {
+                if (!searchRequests.accept(ticket, o.optInt("page", -1), o.nullableString("version"))) {
+                    if (searchRequests.fail(ticket)) err = "搜索快照已失效，请刷新后重新查询"
+                    return@launch
+                }
+                // No suspension between the ownership check and the complete result commit.
+                items = list
+                total = o.optInt("total")
+                pages = o.optInt("pages", 1)
+                page = o.optInt("page", 1)
+                errors = nextErrors
+                srcStats = nextSources
                 loading = false
+                listState.scrollToItem(0)      // 换页/刷新后回到顶部
+                if (!searchRequests.isCurrent(ticket)) return@launch
+                try {
+                    val h = api("/api/hist")
+                    val ha = h.optJSONArray("items")
+                    if (ha != null && searchRequests.acceptHistory(ticket)) hist = (0 until ha.length())
+                        .map { ha.getString(it) }
+                        .filter { it.isNotBlank() && it != "*" }
+                } catch (e: Exception) { if (e is CancellationException) throw e }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (searchRequests.fail(ticket)) {
+                    err = "查询未完成，请重试"
+                    // A failed continuation does not destroy the previously committed page.
+                }
+            } finally {
+                if (searchRequests.finish(ticket)) loading = false
             }
         }
     }
 
-    // 「测」成功时把这个源抓到的条目并进当前列表，并把它的源状态从「失败」改成成功。
-    // 之前 /api/srctest 只回条数，面板显示 100 条但列表还是 0 条，用户以为没搜到。
     // 向服务端要解压密码：从原帖正文里提取「解压密码：xxx」。
     // 成功后把密码挂在条目的 pwd 上（标题后显示、长按复制）。
     val fetchPwd: (Item) -> Unit = { it2 ->
@@ -792,48 +817,6 @@ fun MagsApp() {
         }
     }
 
-    fun mergeSourceTest(name: String, o: JSONObject) {
-        val arr = o.optJSONArray("items") ?: return
-        val got = ArrayList<Item>(arr.length())
-        for (i in 0 until arr.length()) {
-            val j = arr.getJSONObject(i)
-            got.add(
-                Item(
-                    hash = j.optString("hash"),
-                    title = j.optString("title"),
-                    size = j.optString("size"),
-                    seed = j.optInt("seed"),
-                    bytes = j.optLong("sizeBytes", 0L),
-                    leech = j.optInt("leech"),
-                    date = j.optString("date"),
-                    site = j.optString("site"),
-                    magnet = j.optString("magnet"),
-                    sub = j.optString("sub"),
-                    fav = j.optBoolean("fav"),
-                    added = j.optBoolean("added"),
-                    page = j.optString("page")
-                )
-            )
-        }
-        val seen = items.mapTo(HashSet()) { it.hash }
-        val fresh = got.filter { it.hash.isNotEmpty() && seen.add(it.hash) }
-        if (fresh.isNotEmpty()) {
-            items = sortItems(items + fresh, sort)
-            // 这次搜索原本一条都没有（total=0，全源失败）时，把测出的这份当作全部结果；
-            // 原本有正常结果时保留服务端的分页总数，翻页仍然可用。
-            if (total == 0) {
-                total = items.size
-                pages = 1
-                page = 1
-            }
-        }
-        val hit = srcStats.any { it.name.equals(name, ignoreCase = true) }
-        srcStats = if (hit) srcStats.map { st ->
-            if (st.name.equals(name, ignoreCase = true)) st.copy(n = got.size, err = "", done = true) else st
-        } else srcStats + SrcStat(name, got.size, "", true)
-        errors = errors.filter { !it.substringBefore(' ').equals(name, ignoreCase = true) }
-    }
-
     fun loadFavs() {
         favBusy = true
         scope.launch {
@@ -857,6 +840,7 @@ fun MagsApp() {
     }
 
     LaunchedEffect(Unit) {
+        val startupContext = searchRequests.context()
         // 壁纸 + 强调色：优先用用户自己选的图，没有就用内置樱花图
         try {
             val wb = withContext(Dispatchers.IO) { loadWall(ctx) }
@@ -876,7 +860,7 @@ fun MagsApp() {
         try {
             val h = api("/api/hist")
             val arr = h.optJSONArray("items")
-            if (arr != null) hist = (0 until arr.length())
+            if (searchRequests.matches(startupContext) && arr != null) hist = (0 until arr.length())
                 .map { arr.getString(it) }
                 .filter { it.isNotBlank() && it != "*" }
         } catch (_: Exception) { }
@@ -1115,7 +1099,7 @@ fun MagsApp() {
                             .clip(RoundedCornerShape(13.dp))
                             .clickable(interactionSource = refreshIr, indication = null) {
                                 if (query.isNotBlank() && !loading) {
-                                    runSearch(query, sort, page, force = true)
+                                    runSearch(query, sort, 1, force = true)
                                 }
                             }
                             .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -1141,7 +1125,10 @@ fun MagsApp() {
                                 ).clip(RoundedCornerShape(13.dp))
                             .clickable(interactionSource = favIr, indication = null) {
                                 if (screen == "favs") screen = "list"
-                                else { screen = "favs"; loadFavs() }
+                                else {
+                                    searchRequests.invalidate(); searchJob?.cancel(); loading = false; showSources = false
+                                    screen = "favs"; loadFavs()
+                                }
                             }
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
@@ -1162,7 +1149,8 @@ fun MagsApp() {
                                 effects = { glass(Glass(2.dp, 6.dp, 12.dp, chromatic = false)) }
                             )
                             .clip(RoundedCornerShape(13.dp))
-                            .clickable(interactionSource = gearIr, indication = null) {
+                             .clickable(interactionSource = gearIr, indication = null) {
+                                searchRequests.invalidate(); searchJob?.cancel(); loading = false; showSources = false
                                 showSettings = true
                             }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -1204,11 +1192,9 @@ fun MagsApp() {
                         val key = opts[i.coerceIn(0, opts.size - 1)].first
                         if (key == sort) return
                         sort = key
-                        // 只是换排序：对当前这批结果本地重排，立刻生效，不打服务端
-                        if (items.isNotEmpty()) {
-                            items = sortItems(items, key)
-                            scope.launch { listState.scrollToItem(0) }
-                        }
+                        // A different order is a new server snapshot, never a per-page local sort.
+                        if (query.isNotBlank()) runSearch(query, key, 1)
+                        else { searchRequests.invalidate(); searchJob?.cancel(); loading = false }
                     }
 
 
@@ -1407,19 +1393,27 @@ fun MagsApp() {
                                 effects = { glass(Glass(2.dp, 8.dp, 16.dp)) }
                             )
                             .clip(RoundedCornerShape(21.dp))
-                            .clickable(enabled = favs.isNotEmpty()) {
+                             .clickable(enabled = favs.isNotEmpty() && !batchBusy) {
+                                batchBusy = true
+                                favMsg = "正在请求批量受理…"
+                                val requestedCount = favs.size
                                 scope.launch {
                                     try {
                                         val o = api("/api/addall?" + ADD_PATH_Q.trimStart('&'))
+                                        favMsg = batchCounts(o, requestedCount).summary()
                                         loadFavs()
                                     } catch (e: Exception) {
+                                        if (e is CancellationException) throw e
+                                        favMsg = "批量受理结果未知，请先查看云盘任务，勿直接重投"
+                                    } finally {
+                                        batchBusy = false
                                     }
                                 }
                             },
                         contentAlignment = Alignment.Center
                     ) {
                         BasicText(
-                            if (favs.isEmpty()) "暂无收藏可投递" else "一键投光鸭（${favs.size} 条）",
+                            if (batchBusy) "请求受理中…" else if (favs.isEmpty()) "暂无收藏可投递" else "一键投光鸭（${favs.size} 条）",
                             style = ts(14f, if (favs.isEmpty()) Color(0x88FFFFFF) else Color.White,
                                 if (favs.isEmpty()) FontWeight.Normal else FontWeight.Bold)
                         )
@@ -1475,6 +1469,11 @@ fun MagsApp() {
                 Spacer(Modifier.height(6.dp))
             }
 
+            if (screen == "favs" && favMsg.isNotEmpty()) {
+                BasicText(favMsg, style = ts(12f, Color(0xFFFBCFE8)),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+            }
+
             // ---- 列表区（搜索 / 收藏夹） ----
             Box(Modifier.weight(1f)) {
                 if (screen == "favs") {
@@ -1487,9 +1486,6 @@ fun MagsApp() {
                             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 104.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            item {
-                                if (favMsg.isNotEmpty()) BasicText(favMsg, style = ts(12f, Color(0xFFFBCFE8)))
-                            }
                             itemsIndexed(favs) { idx, it ->
                                 ResultCard(
                                     backdrop, it, idx, look.blurK,
@@ -1518,7 +1514,7 @@ fun MagsApp() {
                                     onAdd = {
                                         when {
                                             it.hash in adding -> Unit        // 已经在投了，无视连点
-                                            it.added -> confirmAdd = it      // 投过一次 → 先确认
+                                            it.added || it.hash in uncertainAdds -> confirmAdd = it
                                             else -> sendAdd(it)
                                         }
                                     },
@@ -1577,7 +1573,7 @@ fun MagsApp() {
                                 onAdd = {
                                     when {
                                         it.hash in adding -> Unit            // 已经在投了，无视连点
-                                        it.added -> confirmAdd = it          // 投过一次 → 先确认
+                                        it.added || it.hash in uncertainAdds -> confirmAdd = it
                                         else -> sendAdd(it)
                                     }
                                 },
@@ -1611,11 +1607,15 @@ fun MagsApp() {
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                PagBtn("← 上一页", page > 1, accent) { runSearch(query, sort, page - 1) }
+                PagBtn("← 上一页", page > 1 && !loading && searchRequests.hasVersion(), accent) {
+                    runSearch(query, sort, page - 1, continuation = true)
+                }
                 Spacer(Modifier.weight(1f))
                 BasicText("$page / $pages", style = ts(13f, Color(0xCCFFFFFF), FontWeight.Bold))
                 Spacer(Modifier.weight(1f))
-                PagBtn("下一页 →", page < pages, accent) { runSearch(query, sort, page + 1) }
+                PagBtn("下一页 →", page < pages && !loading && searchRequests.hasVersion(), accent) {
+                    runSearch(query, sort, page + 1, continuation = true)
+                }
             }
         }
 
@@ -1626,6 +1626,7 @@ fun MagsApp() {
             AddConfirmPane(
                 backdrop = backdrop,
                 item = target,
+                uncertain = target.hash in uncertainAdds,
                 onCancel = { confirmAdd = null },
                 onConfirm = {
                     confirmAdd = null
@@ -1636,6 +1637,7 @@ fun MagsApp() {
 
         // ---- 源状态面板 ----
         if (showSources) {
+            val sourceContext = searchRequests.context()
             SourcePane(
                 backdrop = backdrop,
                 rows = srcRows(srcStats, items, errors),
@@ -1643,7 +1645,7 @@ fun MagsApp() {
                 total = total,
                 query = query,
                 onClose = { showSources = false },
-                onTested = { nm, o -> mergeSourceTest(nm, o) }
+                isCurrent = { searchRequests.matches(sourceContext) && showSources && screen == "list" }
             )
         }
 
@@ -1698,7 +1700,7 @@ private fun SourcePane(
     total: Int,
     query: String,
     onClose: () -> Unit,
-    onTested: (String, JSONObject) -> Unit = { _, _ -> }
+    isCurrent: () -> Boolean
 ) {
     val scrimIr = remember { MutableInteractionSource() }
     // 单源自检：点「测」只跑这一个源，能看出是站挂了还是解析器失配
@@ -1805,15 +1807,15 @@ private fun SourcePane(
                                             val ne = java.net.URLEncoder.encode(name, "UTF-8")
                                             val o = api("/api/srctest?name=$ne&q=$qe")
                                             if (o.optBoolean("ok")) {
-                                                // 测试成功 = 这个源对当前词其实有结果：并进列表、把源状态改对
-                                                onTested(name, o)
-                                                "${o.optInt("n")} 条 · ${o.optInt("ms")}ms"
+                                                "${o.optInt("n")} 条 · ${o.optInt("ms")}ms · 请重新查询以更新结果"
                                             } else
                                                 "失败：" + o.optString("error").take(40) +
                                                     " · ${o.optInt("ms")}ms"
-                                        } catch (e: Exception) {
-                                            "请求失败：" + (e.message ?: "").take(30)
-                                        }
+                                         } catch (e: Exception) {
+                                            if (e is CancellationException) throw e
+                                            "测试未完成"
+                                         }
+                                        if (!isCurrent()) return@launch
                                         testMsg = testMsg + (name to msg)
                                         testing = ""
                                     }
@@ -1863,6 +1865,7 @@ private fun SourcePane(
 private fun AddConfirmPane(
     backdrop: LayerBackdrop,
     item: Item,
+    uncertain: Boolean = false,
     onCancel: () -> Unit,
     onConfirm: () -> Unit
 ) {
@@ -1895,9 +1898,9 @@ private fun AddConfirmPane(
                 .clickable(interactionSource = scrimIr, indication = null) { }
                 .padding(20.dp)
         ) {
-            BasicText("这条已经投过了", style = ts(17f, Color.White, FontWeight.Bold))
+            BasicText(if (uncertain) "上次受理结果未知" else "这条已经投过了", style = ts(17f, Color.White, FontWeight.Bold))
             Spacer(Modifier.height(4.dp))
-            BasicText("再投一次会在光鸭里新建一个下载任务，之前的不会被替换。",
+            BasicText(if (uncertain) "请先检查云盘任务。继续投递可能产生重复任务，确认仍要重投？" else "再投一次会在光鸭里新建一个下载任务，之前的不会被替换。",
                 style = ts(12f, Color(0x99E0E7FF)))
             Spacer(Modifier.height(14.dp))
             Column(
