@@ -185,5 +185,55 @@ fun main() {
         check(mayRetryAcrossEndpoints("/api/search?q=synthetic"))
         check(mayRetryAcrossEndpoints("/api/verify?h=synthetic"))
     }
+    fun wire(page: Int = 1, total: Int = 21, version: String = "wire-v1") = SearchPageEvidence(
+        true, "synthetic", "seed", page, total, ((total + 19) / 20).coerceAtLeast(1), version,
+        (0 until (total - (page - 1) * 20).coerceIn(0, 20)).map { "id-${(page - 1) * 20 + it}" }
+    )
+    test("wire snapshot validates pages and allows exact page revisit") {
+        val gate = SearchRequests(); check(gate.acceptResponse(gate.first(), wire()))
+        check(gate.acceptResponse(requireNotNull(gate.begin("synthetic", "seed", 2, false)), wire(2)))
+        check(gate.acceptResponse(requireNotNull(gate.begin("synthetic", "seed", 1, false)), wire()))
+    }
+    test("wire wrong query sort status version page rejected") {
+        for (bad in listOf(wire().copy(query = "other"), wire().copy(sort = "date"),
+            wire().copy(ok = false), wire().copy(version = null), wire().copy(page = 2))) {
+            val gate = SearchRequests(); check(!gate.acceptResponse(gate.first(), bad))
+        }
+    }
+    test("wire malformed totals page counts lengths and identities rejected") {
+        for (bad in listOf(wire().copy(total = null), wire().copy(total = -1),
+            wire().copy(pages = null), wire().copy(pages = 0), wire().copy(pages = 3),
+            wire().copy(ids = null), wire().copy(ids = emptyList()),
+            wire().copy(ids = List(20) { "repeated" }), wire().copy(ids = List(20) { "" }))) {
+            val gate = SearchRequests(); check(!gate.acceptResponse(gate.first(), bad))
+        }
+    }
+    test("wire continuation drift overlap and wrong version rejected") {
+        for (bad in listOf(wire(2).copy(total = 22, ids = listOf("new-a", "new-b")),
+            wire(2).copy(ids = listOf("id-0")), wire(2).copy(version = "wire-v2"))) {
+            val gate = SearchRequests(); check(gate.acceptResponse(gate.first(), wire()))
+            val next = requireNotNull(gate.begin("synthetic", "seed", 2, false))
+            check(!gate.acceptResponse(next, bad)); check(gate.expire(next))
+            check(!gate.hasVersion() && gate.begin("synthetic", "seed", 2, false) == null)
+        }
+    }
+    test("wire empty first page is valid but changed same page is not") {
+        val empty = SearchRequests(); check(empty.acceptResponse(empty.first(), wire(total = 0)))
+        val gate = SearchRequests(); check(gate.acceptResponse(gate.first(), wire()))
+        val again = requireNotNull(gate.begin("synthetic", "seed", 1, false))
+        check(!gate.acceptResponse(again, wire().copy(ids = wire().ids!!.reversed())))
+    }
+    test("snapshot expiry cannot invalidate newer search") {
+        val gate = SearchRequests(); val old = gate.first(); val current = gate.first()
+        check(!gate.expire(old)); check(gate.isCurrent(current))
+        check(gate.expire(current)); check(!gate.hasVersion() && !gate.finish(current))
+        check(gate.acceptResponse(gate.first(), wire()))
+    }
+    test("batch counters must conserve selection without overflow") {
+        check(resolveBatchCounts(listOf(3, 0, 0, 0, 0), emptyList(), 2) == BatchCounts(unknown = 2))
+        check(resolveBatchCounts(List(5) { Int.MAX_VALUE }, listOf("FAILED"), 1) == BatchCounts(failed = 1))
+        check(resolveBatchCounts(listOf(0, 0, 0, 0, 0), emptyList(), 2) == BatchCounts(unknown = 2))
+        check(batchCountsFromRows(List(3) { "ACCEPTED" }, 2) == BatchCounts(unknown = 2))
+    }
     println("Behavioral contract tests passed: $count")
 }

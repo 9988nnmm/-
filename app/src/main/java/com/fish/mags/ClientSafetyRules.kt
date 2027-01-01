@@ -11,6 +11,13 @@ data class SearchContext(
     val sort: String, val page: Int, val version: String?
 )
 
+data class SearchPageEvidence(
+    val ok: Boolean, val query: String?, val sort: String?, val page: Int,
+    val total: Int?, val pages: Int?, val version: String?, val ids: List<String>?
+)
+
+class SearchSnapshotExpiredException : Exception("搜索快照已失效，请刷新后重新查询")
+
 class SearchRequests {
     private var generation = 0L
     private var serial = 0L
@@ -22,6 +29,9 @@ class SearchRequests {
     private var delivered = false
     private var successful = false
     private var historyDelivered = false
+    private var snapshotTotal: Int? = null
+    private var snapshotPages: Int? = null
+    private val acceptedPages = mutableMapOf<Int, List<String>>()
 
     fun context() = SearchContext(generation, serial, query, sort, page, version)
     fun matches(expected: SearchContext) = context() == expected
@@ -34,6 +44,9 @@ class SearchRequests {
             this.query = query
             this.sort = sort
             version = null
+            snapshotTotal = null
+            snapshotPages = null
+            acceptedPages.clear()
         } else if (query != this.query || sort != this.sort || !hasVersion()) return null
         this.page = page
         delivered = false
@@ -55,6 +68,38 @@ class SearchRequests {
         version = responseVersion
         delivered = true
         successful = true
+        return true
+    }
+
+    /** Validate the actual wire response, not just the locally attached ticket. */
+    fun acceptResponse(ticket: SearchTicket, e: SearchPageEvidence): Boolean {
+        if (!isCurrent(ticket) || !e.ok || e.query != ticket.query || e.sort != ticket.sort ||
+            e.page != ticket.page) return false
+        val total = e.total ?: return false
+        val pages = e.pages ?: return false
+        val ids = e.ids ?: return false
+        val expectedPages = ((total.toLong() + 19L) / 20L).coerceAtLeast(1L)
+        if (total < 0 || pages.toLong() != expectedPages || e.page !in 1..pages) return false
+        val expectedSize = (total.toLong() - (e.page.toLong() - 1L) * 20L).coerceIn(0L, 20L)
+        if (ids.size.toLong() != expectedSize || ids.any { it.isBlank() } ||
+            ids.toSet().size != ids.size) return false
+        if ((snapshotTotal != null && snapshotTotal != total) ||
+            (snapshotPages != null && snapshotPages != pages)) return false
+        val oldPage = acceptedPages[e.page]
+        if (oldPage != null && oldPage != ids) return false
+        val otherIds = acceptedPages.filterKeys { it != e.page }.values.flatten().toSet()
+        if (ids.any { it in otherIds }) return false
+        if (!accept(ticket, e.page, e.version)) return false
+        snapshotTotal = total
+        snapshotPages = pages
+        acceptedPages[e.page] = ids.toList()
+        return true
+    }
+
+    /** Keep the displayed page, but prevent any further continuation of a rejected snapshot. */
+    fun expire(ticket: SearchTicket): Boolean {
+        if (!isCurrent(ticket)) return false
+        invalidate()
         return true
     }
 
@@ -80,6 +125,9 @@ class SearchRequests {
         generation++
         active = null
         version = null
+        snapshotTotal = null
+        snapshotPages = null
+        acceptedPages.clear()
     }
 }
 
@@ -144,6 +192,8 @@ data class BatchCounts(
 
 /** Incomplete/legacy responses must not silently report zero unknown outcomes. */
 fun batchCountsFromRows(statuses: List<String>, requested: Int): BatchCounts {
+    if (requested < 0) return BatchCounts()
+    if (statuses.size > requested) return BatchCounts(unknown = requested)
     val normalized = statuses.map { it.uppercase() }
     val grouped = normalized.groupingBy { it }.eachCount()
     val known = setOf("ACCEPTED", "FAILED", "UNKNOWN", "SKIPPED", "LIMITED")
@@ -158,7 +208,8 @@ fun batchCountsFromRows(statuses: List<String>, requested: Int): BatchCounts {
 }
 
 fun resolveBatchCounts(counters: List<Int?>, states: List<String>, requested: Int): BatchCounts {
-    if (counters.size == 5 && counters.all { it != null && it >= 0 })
+    if (requested >= 0 && counters.size == 5 && counters.all { it != null && it >= 0 } &&
+        counters.sumOf { it!!.toLong() } == requested.toLong())
         return BatchCounts(counters[0]!!, counters[1]!!, counters[2]!!, counters[3]!!, counters[4]!!)
     return batchCountsFromRows(states, requested)
 }

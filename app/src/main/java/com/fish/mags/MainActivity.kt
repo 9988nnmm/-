@@ -341,6 +341,8 @@ suspend fun api(path: String): JSONObject = withContext(Dispatchers.IO) {
                 if (DEV_UID.isNotEmpty()) setRequestProperty("X-Mags-Uid", DEV_UID)
             }
             try {
+                if (path.substringBefore('?') == "/api/search" && conn.responseCode == 409)
+                    throw SearchSnapshotExpiredException()
                 val txt = conn.inputStream.bufferedReader().use { it.readText() }
                 if (activeBase != ep.url) activeBase = ep.url   // 记住能用的
                 return@withContext JSONObject(txt)
@@ -349,6 +351,7 @@ suspend fun api(path: String): JSONObject = withContext(Dispatchers.IO) {
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
+            if (e is SearchSnapshotExpiredException) throw e
             if (!canReplay) throw WriteOutcomeUnknownException(e)
             last = e
             if (activeBase == ep.url) activeBase = null      // 这个挂了，下次重新选
@@ -730,7 +733,8 @@ fun MagsApp() {
 
     var clearArm by remember { mutableStateOf(false) }   // 清空的二次确认状态
 
-    fun runSearch(q: String, s: String, p: Int, force: Boolean = false, continuation: Boolean = false) {
+    fun runSearch(rawQuery: String, s: String, p: Int, force: Boolean = false, continuation: Boolean = false) {
+        val q = rawQuery.trim()
         if (q.isBlank()) {
             searchRequests.invalidate(); searchJob?.cancel(); loading = false
             query = q; err = null; items = emptyList(); total = 0; pages = 1; page = 1
@@ -758,8 +762,18 @@ fun MagsApp() {
                     SrcStat(so.optString("name"), so.optInt("n"), so.optString("err"),
                         so.optBoolean("done", true))
                 }
-                if (!searchRequests.accept(ticket, o.optInt("page", -1), o.nullableString("version"))) {
-                    if (searchRequests.fail(ticket)) err = "搜索快照已失效，请刷新后重新查询"
+                if (!searchRequests.acceptResponse(ticket, SearchPageEvidence(
+                        ok = o.optBoolean("ok"), query = o.nullableString("q"),
+                        sort = o.nullableString("sort"), page = o.optInt("page", -1),
+                        total = o.nullableLong("total")?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt(),
+                        pages = o.nullableLong("pages")?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt(),
+                        version = o.nullableString("version"),
+                        ids = if (o.optJSONArray("items") == null) null else list.map { it.hash }
+                    ))) {
+                    if (searchRequests.expire(ticket)) {
+                        err = "搜索快照已失效，请刷新后重新查询"
+                        loading = false
+                    }
                     return@launch
                 }
                 // No suspension between the ownership check and the complete result commit.
@@ -781,7 +795,10 @@ fun MagsApp() {
                 } catch (e: Exception) { if (e is CancellationException) throw e }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (searchRequests.fail(ticket)) {
+                if (e is SearchSnapshotExpiredException && searchRequests.expire(ticket)) {
+                    err = "搜索快照已失效，请刷新后重新查询"
+                    loading = false
+                } else if (searchRequests.fail(ticket)) {
                     err = "查询未完成，请重试"
                     // A failed continuation does not destroy the previously committed page.
                 }
